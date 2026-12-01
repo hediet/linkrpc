@@ -11,6 +11,7 @@ This repository keeps the protocol and its implementations independent:
 | [`conformance/`](./conformance) | Shared fixtures, vectors, and behavioral scenarios |
 | [`typescript/`](./typescript) | TypeScript implementation and tooling |
 | [`rust/`](./rust) | Rust implementation workspace |
+| [`kotlin/`](./kotlin) | Kotlin/Java (JVM 11+ & Android API 26+) implementation workspace |
 | [`interop/`](./interop) | Cross-language interoperability tests |
 
 The TypeScript workspace contains the core runtime, client helpers, Hub, CLI,
