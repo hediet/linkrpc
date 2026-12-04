@@ -19,6 +19,8 @@ export default defineConfig({
         'lsp/index': 'src/lsp/index.ts',
         'lsp/node': 'src/lsp/node.ts',
         'observable-value/index': 'src/observable-value/index.ts',
+        'openapi/index': 'src/openapi/index.ts',
+        'openapi/node': 'src/openapi/node.ts',
         'observable-query/index': 'src/observable-query/index.ts',
         'observable-log/index': 'src/observable-log/index.ts',
     },

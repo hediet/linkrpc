@@ -86,6 +86,14 @@
             "@hediet/source": "./src/observable-value/index.ts",
             "default": "./dist/observable-value/index.js"
         },
+        "./openapi": {
+            "@hediet/source": "./src/openapi/index.ts",
+            "default": "./dist/openapi/index.js"
+        },
+        "./openapi/node": {
+            "@hediet/source": "./src/openapi/node.ts",
+            "default": "./dist/openapi/node.js"
+        },
         "./package.json": "./package.json"
     },
     "files": [
@@ -140,6 +148,8 @@
             "./observable-log": "./dist/observable-log/index.js",
             "./observable-query": "./dist/observable-query/index.js",
             "./observable-value": "./dist/observable-value/index.js",
+            "./openapi": "./dist/openapi/index.js",
+            "./openapi/node": "./dist/openapi/node.js",
             "./package.json": "./package.json"
         }
     }
