@@ -23,6 +23,7 @@ export type { JsonValue };
 export type LinkRpcJsonSchema =
     | true                       // top: matches anything
     | false                      // bottom: matches nothing
+    | AnySchema                  // top with metadata (e.g. `z.unknown().describe(...)`)
     | NullSchema
     | BooleanSchema
     | NumberSchema
@@ -47,6 +48,11 @@ export interface SchemaBase {
      * {@link materializeJsonSchema} when exporting to a general validator.
      */
     "x-json-schema"?: boolean | Record<string, unknown>;
+}
+
+/** Top (any JSON value) with annotations such as `description`, `title`, or `x-*`. */
+export interface AnySchema extends SchemaBase {
+    type?: undefined;
 }
 
 export interface NullSchema extends SchemaBase {
