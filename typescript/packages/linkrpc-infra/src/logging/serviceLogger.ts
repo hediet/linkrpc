@@ -238,7 +238,10 @@ export class InMemoryServiceLogger extends Scope implements ServiceLogger {
             entries: [],
         };
         this.append(parent, entry);
-        return new Scope(this, entry);
+        // applyJsonDocumentEdit clones inserted values, so bind the Scope to the retained entry.
+        const container = parent ? parent.entries! : this._document.entries;
+        const inserted = container[container.length - 1];
+        return new Scope(this, inserted);
     }
 
     finish(entry: MutableLogEntry, error?: LogError, attributes?: Record<string, unknown>): void {
