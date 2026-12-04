@@ -74,6 +74,10 @@
             "@hediet/source": "./src/lsp/node.ts",
             "default": "./dist/lsp/node.js"
         },
+        "./net": {
+            "@hediet/source": "./src/net/index.ts",
+            "default": "./dist/net/index.js"
+        },
         "./observable-log": {
             "@hediet/source": "./src/observable-log/index.ts",
             "default": "./dist/observable-log/index.js"
@@ -93,6 +97,10 @@
         "./openapi/node": {
             "@hediet/source": "./src/openapi/node.ts",
             "default": "./dist/openapi/node.js"
+        },
+        "./service": {
+            "@hediet/source": "./src/service/index.ts",
+            "default": "./dist/service/index.js"
         },
         "./package.json": "./package.json"
     },
@@ -145,11 +153,13 @@
             "./logging": "./dist/logging/index.js",
             "./lsp": "./dist/lsp/index.js",
             "./lsp/node": "./dist/lsp/node.js",
+            "./net": "./dist/net/index.js",
             "./observable-log": "./dist/observable-log/index.js",
             "./observable-query": "./dist/observable-query/index.js",
             "./observable-value": "./dist/observable-value/index.js",
             "./openapi": "./dist/openapi/index.js",
             "./openapi/node": "./dist/openapi/node.js",
+            "./service": "./dist/service/index.js",
             "./package.json": "./package.json"
         }
     }

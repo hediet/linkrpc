@@ -108,3 +108,5 @@ export const loggingInterface = defineInterface(
         }),
     },
 );
+
+export * from './serviceLogger';
