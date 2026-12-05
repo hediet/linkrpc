@@ -256,6 +256,22 @@ describe('LinkRPC over HTTP', () => {
         }
     });
 
+    it('calls fetch without a receiver, as browsers require', async () => {
+        // Browsers' window.fetch throws "Illegal invocation" when called with a foreign `this`.
+        const browserLikeFetch = function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
+            if (this !== undefined && this !== globalThis) {
+                throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
+            }
+            return fetch(input, init);
+        };
+        const client = connectHttp(server.url, { fetch: browserLikeFetch });
+        try {
+            await expect(client.get(scores).getScoreList({})).rejects.toThrow('HTTP request failed: 401');
+        } finally {
+            client.close();
+        }
+    });
+
     it('serves the same handlers over a message transport, e.g. a WebSocket', async () => {
         const pair = new TransportPair();
         // A WebSocket server would attach its authenticated user as the message context instead.

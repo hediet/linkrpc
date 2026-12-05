@@ -102,7 +102,9 @@ class HttpCallTransport implements IMessageTransport {
         if (!['http:', 'https:'].includes(this._base.protocol) || this._base.search || this._base.hash) {
             throw new Error('HTTP base URL must be an http(s) URL without query or fragment');
         }
-        this._fetch = _options.fetch ?? globalThis.fetch;
+        const fetch = _options.fetch ?? globalThis.fetch;
+        // Called unbound: browsers throw "Illegal invocation" when `fetch` runs with a foreign `this`.
+        this._fetch = (input, init) => fetch(input, init);
         this._maxBytes = _options.maxFrameBytes ?? DEFAULT_MAX_BYTES;
         this._timer = setTimeout(() => {
             const error = new HttpRpcError('HTTP call timed out', 408);
