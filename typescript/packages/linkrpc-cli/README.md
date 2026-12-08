@@ -806,8 +806,9 @@ initial document:
 | `connection notifications [--after n] [--wait 25s] [--follow]` | Read incoming remote notifications from the broker's bounded buffer. `--follow` emits one JSON object per line and can run alongside calls. |
 | `connection destroy`                                  | Stop the configured connection broker through its local overlay. |
 | `json-rpc-stdio <serviceId> [--params <json>]`         | In the Hub profile, expose `<serviceId>::jsonRpcConnection::connectRaw` as newline-delimited JSON-RPC on stdin/stdout. Diagnostics remain on stderr. |
-| `json-rpc-export --target-endpoint <uri> --serviceId <id> --path <path> ...` | In the Hub profile, export multiple JSON-RPC factories through one authenticated raw WebSocket listener. |
+| `json-rpc-export --target-endpoint <uri> [--serviceId <id> --path <path> ...] [--serviceIdPattern <glob> ...]` | In the Hub profile, export JSON-RPC factories through one authenticated raw WebSocket listener (by explicit `--serviceId`/`--path` pairs and/or by `--serviceIdPattern` where `/<serviceId>` is the path). |
 | `http-export [--port <n>] [--host <address>]... [--base-domain <domain>] [--auth browser\|none]` | In the Hub profile, serve loopback ports of Hub compute nodes at `<port>.<service>.localhost` over HTTP and WebSocket; browsers must be approved once unless `--auth none`. |
+| `compute-node` | In the Hub profile, serve shell, file system, HTTP, TCP, keep-awake, lock, and power access to this machine under the hub-granted service ID. |
 
 The inherited `--schema <path-or-url>` option also overlays static
 `hubrpc.defaults`, `hubrpc.directory`, and `hubrpc.schemas` reflection for
@@ -833,12 +834,21 @@ hub --endpoint unix:/run/hub.sock json-rpc-stdio language-server
 linkrpc hub json-rpc-export \
   --target-endpoint "listen:ws://127.0.0.1:8123" \
   --target-token "$EXPORT_TOKEN" \
+  --serviceIdPattern 'me/**/ahp/*'
+```
+
+With `--serviceIdPattern` (repeatable), clients connect directly at `/<serviceId>` (for example `ws://127.0.0.1:8123/me/devbox/ahp/ahp.code-insiders-standalone?tkn=...`). `*` matches within one path segment and `**` as a full segment matches zero or more segments. You can also map explicit routes with `--serviceId <id> --path <path>` pairs (and combine both):
+
+```sh
+linkrpc hub json-rpc-export \
+  --target-endpoint "listen:ws://127.0.0.1:8123" \
+  --target-token "$EXPORT_TOKEN" \
   --target-token-query-param tkn \
   --serviceId foo --path /foo \
   --serviceId bar --path /bar
 ```
 
-Each `--serviceId` must be followed by its `--path`; a leading slash is optional. Missing pairs, duplicate paths, and unsupported endpoints fail before connecting to the Hub. Each WebSocket client opens an independent `<serviceId>::jsonRpcConnection::connectRaw` session, including clients on the same route. Requests, responses, notifications, and server-initiated requests pass unchanged, without a `hubrpc::initialize` handshake.
+Each `--serviceId` must be followed by its `--path`; a leading slash is optional. Missing pairs, duplicate paths, invalid patterns, and unsupported endpoints fail before connecting to the Hub. Each WebSocket client opens an independent `<serviceId>::jsonRpcConnection::connectRaw` session, including clients on the same route. Requests, responses, notifications, and server-initiated requests pass unchanged, without a `hubrpc::initialize` handshake.
 
 The nonempty export token is separate from the source Hub credentials. Clients authenticate during the WebSocket upgrade with `Authorization: Bearer <token>` or a configured query parameter. Without `--target-token-query-param`, the accepted query names are `tkn` (VS Code sends its `connectionToken` under this name) and `token`. Supplying the repeatable option replaces those defaults: for example `--target-token-query-param connectionToken --target-token-query-param api_key` accepts either custom name. Bearer headers remain accepted. Exactly one credential is required: duplicate query parameters, multiple Authorization headers, or a header combined with a recognized query parameter are rejected, even if their values match. Unrecognized parameters are not credentials.
 

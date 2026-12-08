@@ -7,7 +7,7 @@ import { parse, stringify } from "smol-toml";
 import { create as createTar } from "tar";
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-export const npmPackages = ["linkrpc", "linkrpc-infra", "linkrpc-hub", "linkrpc-cli", "linkrpc-mcp"];
+export const npmPackages = ["linkrpc", "linkrpc-infra", "linkrpc-hub", "linkrpc-cli", "linkrpc-mcp", "linkrpc-devtunnel"];
 export const cargoPackages = ["linkrpc-macros", "linkrpc", "linkrpc-tokio"];
 export const basePattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
