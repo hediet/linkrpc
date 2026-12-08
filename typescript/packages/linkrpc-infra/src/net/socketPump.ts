@@ -125,8 +125,8 @@ export class SocketPump {
 
 	private async _pumpOutbound(): Promise<void> {
 		try {
-			this._socket.resume();
-			for await (const chunk of this._socket) {
+			// `destroyOnReturn: false` keeps half-open sockets writable on Node 22 after the readable side ends.
+			for await (const chunk of this._socket.iterator({ destroyOnReturn: false })) {
 				const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
 				let offset = 0;
 				while (offset < data.byteLength) {
