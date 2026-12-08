@@ -34,7 +34,8 @@ export async function jsonRpcExportCommand(options: {
     readonly targetEndpoint: string;
     readonly token?: string;
     readonly tokenQueryParameters?: readonly string[];
-    readonly routes: readonly JsonRpcExportRoute[];
+    readonly routes?: readonly JsonRpcExportRoute[];
+    readonly serviceIdPatterns?: readonly string[];
     readonly onError: (error: Error) => void;
 }): Promise<JsonRpcWebSocketExport> {
     const connection = new LinkRpcConnection(options.local.rpcChannel);

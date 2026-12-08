@@ -55,6 +55,13 @@ runs:
         if-no-files-found: error
         overwrite: true
     - uses: actions/upload-artifact@v4
+      if: inputs.npm == 'true'
+      with:
+        name: npm-${{ inputs.channel }}-linkrpc-devtunnel
+        path: artifacts/release/npm-${{ inputs.channel }}-linkrpc-devtunnel/*.tgz
+        if-no-files-found: error
+        overwrite: true
+    - uses: actions/upload-artifact@v4
       if: inputs.cargo_macros == 'true'
       with:
         name: cargo-crate-${{ inputs.channel }}-linkrpc-macros

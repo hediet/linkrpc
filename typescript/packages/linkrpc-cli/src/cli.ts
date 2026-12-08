@@ -53,6 +53,8 @@ import { jsonRpcStdioCommand } from './commands/jsonRpcStdio';
 import { jsonRpcExportCommand, JsonRpcExportRoutes } from './commands/jsonRpcExport';
 import { defaultHttpExportSessionFile, httpExportCommand } from './commands/httpExport';
 import { validateJsonRpcExport } from '@hediet/linkrpc-infra/json-rpc/node';
+import { hostParticipant } from '@hediet/linkrpc-hub/participant-host';
+import { registerComputeNode } from '@hediet/linkrpc-infra/compute-node/node';
 import {
     createHubApprovalCommandClient,
     formatApprovalDecision,
@@ -1338,12 +1340,14 @@ Batch options:
                 exportRoutes.path(value);
                 return value;
             })
-            .action(async (opts: { targetEndpoint: string; targetToken?: string; targetTokenQueryParam?: readonly string[] }) => {
+            .option('--serviceIdPattern <pattern>', 'Allow clients to connect at /<serviceId> when matching this glob (* = segment, ** = any segments); repeatable', collectOption)
+            .action(async (opts: { targetEndpoint: string; targetToken?: string; targetTokenQueryParam?: readonly string[]; serviceIdPattern?: readonly string[] }) => {
                 const options = {
                     targetEndpoint: opts.targetEndpoint,
                     token: opts.targetToken,
                     tokenQueryParameters: opts.targetTokenQueryParam,
                     routes: exportRoutes.getRoutes(),
+                    serviceIdPatterns: opts.serviceIdPattern,
                 };
                 validateJsonRpcExport(options);
                 const localEp = needEndpoint(endpoint);
@@ -1403,6 +1407,33 @@ Batch options:
                     }
                 } finally {
                     local.close();
+                }
+            });
+        program
+            .command('compute-node')
+            .description('Serve shell, file system, HTTP, TCP, keep-awake, lock, and power access to this machine under the hub-granted service ID.')
+            .action(async () => {
+                const participantEndpoint = endpoint && endpoint.kind !== 'cmd' && endpoint.kind !== 'cmd-stdio'
+                    ? { endpoint: formatEndpointUri(endpoint) }
+                    : { type: 'fromEnv' as const };
+                const host = await hostParticipant({
+                    endpoint: participantEndpoint,
+                    registrationMode: 'grantedServiceId',
+                    setup: ({ connection, services, serviceId }) => {
+                        registerComputeNode(services);
+                        connection.enableReflection();
+                        if (serviceId !== undefined) connection.enableReflection({ serviceId });
+                    },
+                });
+                process.stderr.write('linkrpc: compute node ready\n');
+                const stop = () => { void host.dispose(); };
+                process.once('SIGINT', stop);
+                process.once('SIGTERM', stop);
+                try {
+                    await host.done;
+                } finally {
+                    process.off('SIGINT', stop);
+                    process.off('SIGTERM', stop);
                 }
             });
         program

@@ -273,13 +273,13 @@ test("real npm pack and Cargo archives preserve contents and consistent generate
 	const directory = join(root, "artifacts", `test-${randomUUID()}`);
 	t.after(() => rm(directory, { recursive: true, force: true }));
 	const input = await fixture(directory);
-	assert.equal((await inspectCandidates(input, sha)).packages.length, 8);
+	assert.equal((await inspectCandidates(input, sha)).packages.length, npmPackages.length + cargoPackages.length);
 	await assert.rejects(inspectCandidates(input, "b".repeat(40)), /trusted CI commit/);
 	for (const tag of ["next", "latest"]) {
 		for (const ecosystem of ["npm", "cargo"]) {
 			const version = `${bases[ecosystem]}${tag === "next" ? "-next.20260918.1" : ""}`;
 			const outputs = await packRelease({ input, output: join(directory, "release"), sha, ecosystem, version, tag });
-			assert.equal(outputs.length, ecosystem === "npm" ? 5 : 3);
+			assert.equal(outputs.length, ecosystem === "npm" ? npmPackages.length : cargoPackages.length);
 			for (const path of outputs) {
 				if (ecosystem === "npm") {
 					const manifest = JSON.parse(command("tar", ["-xOzf", path, "package/package.json"]));

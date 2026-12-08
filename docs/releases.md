@@ -69,7 +69,7 @@ produces publication artifacts.
 
 ## Versions and immutable reservations
 
-The five npm packages share the committed base version **0.0.3**. The Rust
+The six npm packages share the committed base version **0.0.3**. The Rust
 crates `linkrpc-macros`, `linkrpc`, and `linkrpc-tokio` share **0.3.0**.
 The examples remain unpublished and are not packaged.
 
@@ -113,7 +113,7 @@ Final workflow path: **`.github/workflows/release.yml`**.
 | Cargo | `cargo-crate-{next,stable}-{crate}` | one `*.crate` |
 
 npm package keys: `linkrpc`, `linkrpc-infra`, `linkrpc-hub`, `linkrpc-cli`,
-`linkrpc-mcp` (all scoped `@hediet/`). Cargo crate keys: `linkrpc-macros`,
+`linkrpc-mcp`, `linkrpc-devtunnel` (all scoped `@hediet/`). Cargo crate keys: `linkrpc-macros`,
 `linkrpc`, `linkrpc-tokio`.
 
 Workspace output paths are

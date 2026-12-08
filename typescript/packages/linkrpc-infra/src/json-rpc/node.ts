@@ -24,7 +24,12 @@ export interface JsonRpcWebSocketExportOptions {
     readonly token?: string;
     /** Accepted query parameter names; defaults to tkn and token. Bearer headers are always accepted. */
     readonly tokenQueryParameters?: readonly string[];
-    readonly routes: readonly JsonRpcExportRoute[];
+    readonly routes?: readonly JsonRpcExportRoute[];
+    /**
+     * Glob patterns of allowed service IDs served at `/<serviceId>` (e.g. `hediet/*\/ahp/*` or `hediet/**\/ahp/*`).
+     * `*` matches within one segment; `**` as a whole segment matches zero or more segments.
+     */
+    readonly serviceIdPatterns?: readonly string[];
     readonly openTransport: (serviceId: string, signal: AbortSignal) => Promise<JsonRpcTransport>;
     /** Connection failures. Must not throw. */
     readonly onError: (error: Error) => void;
@@ -36,11 +41,61 @@ export interface JsonRpcWebSocketExport {
     close(): Promise<void>;
 }
 
+const _serviceIdSegmentPattern = /^[A-Za-z0-9._~-]+$/;
+const _serviceIdGlobSegmentPattern = /^[A-Za-z0-9._~*-]+$/;
+
+function _compileServiceIdPattern(pattern: string): RegExp {
+    if (!pattern || pattern.startsWith('/') || pattern.endsWith('/')) {
+        throw new Error(`Invalid service ID pattern '${pattern}'; omit leading/trailing slashes and empty segments.`);
+    }
+    const rawSegments = pattern.split('/');
+    const segments: string[] = [];
+    for (const segment of rawSegments) {
+        if (!segment || segment === '.' || segment === '..' || !_serviceIdGlobSegmentPattern.test(segment)) {
+            throw new Error(`Invalid service ID pattern '${pattern}'.`);
+        }
+        if (segment.includes('**') && segment !== '**') {
+            throw new Error(`Invalid service ID pattern '${pattern}'; '**' must occupy a full path segment.`);
+        }
+        if (segment === '**' && segments[segments.length - 1] === '**') continue;
+        segments.push(segment);
+    }
+    if (segments.length === 1 && segments[0] === '**') {
+        return /^[^/]+(?:\/[^/]+)*$/;
+    }
+    let regex = '^';
+    for (let i = 0; i < segments.length; i++) {
+        const segment = segments[i];
+        const prev = i > 0 ? segments[i - 1] : undefined;
+        const next = i + 1 < segments.length ? segments[i + 1] : undefined;
+        if (segment === '**') {
+            if (prev === undefined) regex += '(?:[^/]+/)*';
+            else if (next === undefined) regex += '(?:/[^/]+)*';
+            else regex += '/(?:[^/]+/)*';
+        } else {
+            if (prev !== undefined && prev !== '**') regex += '/';
+            regex += segment === '*'
+                ? '[^/]+'
+                : segment.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*');
+        }
+    }
+    regex += '$';
+    return new RegExp(regex);
+}
+
+function _isValidServiceId(serviceId: string): boolean {
+    if (!serviceId || serviceId.startsWith('/') || serviceId.endsWith('/')) return false;
+    return serviceId.split('/').every(segment =>
+        segment !== '' && segment !== '.' && segment !== '..' && _serviceIdSegmentPattern.test(segment),
+    );
+}
+
 /** Validate before opening the source Hub connection or binding a listener. */
-export function validateJsonRpcExport(options: Pick<JsonRpcWebSocketExportOptions, 'targetEndpoint' | 'token' | 'tokenQueryParameters' | 'routes'>): {
+export function validateJsonRpcExport(options: Pick<JsonRpcWebSocketExportOptions, 'targetEndpoint' | 'token' | 'tokenQueryParameters' | 'routes' | 'serviceIdPatterns'>): {
     readonly url: URL;
     readonly token: string;
     readonly tokenQueryParameters: readonly string[];
+    readonly patternMatchers: readonly RegExp[];
 } {
     if (!options.targetEndpoint.startsWith('listen:')) {
         throw new Error('JSON-RPC export requires a listen:ws:// target endpoint.');
@@ -55,7 +110,7 @@ export function validateJsonRpcExport(options: Pick<JsonRpcWebSocketExportOption
     const url = new URL(target.url);
     if (url.protocol !== 'ws:') throw new Error('Terminate TLS outside the export listener; use listen:ws://.');
     if (url.pathname !== '/' || url.search || url.hash || url.username || url.password) {
-        throw new Error('The target endpoint must be a base URL; specify routes with --path.');
+        throw new Error('The target endpoint must be a base URL; specify routes with --path or --serviceIdPattern.');
     }
     const token = options.token ?? target.token;
     if (!token) throw new Error('JSON-RPC export requires --target-token or a token in the target endpoint.');
@@ -64,9 +119,13 @@ export function validateJsonRpcExport(options: Pick<JsonRpcWebSocketExportOption
         || new Set(tokenQueryParameters).size !== tokenQueryParameters.length) {
         throw new Error('Token query parameter names must be nonempty, unique URL-safe names.');
     }
-    if (!options.routes.length) throw new Error('Specify at least one --serviceId / --path pair.');
+    const routes = options.routes ?? [];
+    const serviceIdPatterns = options.serviceIdPatterns ?? [];
+    if (!routes.length && !serviceIdPatterns.length) {
+        throw new Error('Specify at least one --serviceId / --path pair or --serviceIdPattern.');
+    }
     const paths = new Set<string>();
-    for (const route of options.routes) {
+    for (const route of routes) {
         if (!route.serviceId.trim()) throw new Error('Service IDs must not be empty.');
         if (!/^\/[A-Za-z0-9._~/-]*$/.test(route.path)
             || route.path.split('/').some(part => part === '.' || part === '..')) {
@@ -75,7 +134,8 @@ export function validateJsonRpcExport(options: Pick<JsonRpcWebSocketExportOption
         if (paths.has(route.path)) throw new Error(`Duplicate export path '${route.path}'.`);
         paths.add(route.path);
     }
-    return { url, token, tokenQueryParameters };
+    const patternMatchers = serviceIdPatterns.map(_compileServiceIdPattern);
+    return { url, token, tokenQueryParameters, patternMatchers };
 }
 
 /**
@@ -83,8 +143,8 @@ export function validateJsonRpcExport(options: Pick<JsonRpcWebSocketExportOption
  * Like personal-bot's JSON-RPC gateway, routes select a transport factory, not a shared session.
  */
 export async function startJsonRpcWebSocketExport(options: JsonRpcWebSocketExportOptions): Promise<JsonRpcWebSocketExport> {
-    const { url, token, tokenQueryParameters } = validateJsonRpcExport(options);
-    const routes = new Map(options.routes.map(route => [route.path, route.serviceId]));
+    const { url, token, tokenQueryParameters, patternMatchers } = validateJsonRpcExport(options);
+    const routes = new Map((options.routes ?? []).map(route => [route.path, route.serviceId]));
     const server = createServer((_request, response) => {
         response.writeHead(404);
         response.end();
@@ -112,7 +172,13 @@ export async function startJsonRpcWebSocketExport(options: JsonRpcWebSocketExpor
         } catch {
             return reject('400 Bad Request');
         }
-        const serviceId = routes.get(requestUrl.pathname);
+        let serviceId = routes.get(requestUrl.pathname);
+        if (!serviceId && patternMatchers.length > 0) {
+            const candidate = requestUrl.pathname.slice(1);
+            if (_isValidServiceId(candidate) && patternMatchers.some(matcher => matcher.test(candidate))) {
+                serviceId = candidate;
+            }
+        }
         if (!serviceId) return reject('404 Not Found');
         const credentials = tokenQueryParameters.flatMap(name => requestUrl.searchParams.getAll(name));
         for (let index = 0; index < request.rawHeaders.length; index += 2) {

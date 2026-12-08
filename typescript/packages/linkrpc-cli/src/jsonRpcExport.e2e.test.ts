@@ -89,3 +89,67 @@ it('exports two routes through the built CLI and shuts down gracefully', { timeo
         await host.closed;
     }
 });
+
+it('exports matching service IDs directly at /<serviceId> via --serviceIdPattern', { timeout: 20_000 }, async () => {
+    const host = await startEndpoint({
+        endpoint: 'listen:ws://127.0.0.1:0',
+        token: 'upstream-token',
+        onConnection: connection => {
+            const rpc = new LinkRpcConnection(connection.channel);
+            const registration = registerJsonRpcConnectionService({
+                connection: rpc,
+                serviceId: 'hediet/pc2/ahp/editor',
+                openTransport: async () => {
+                    const pair = new JsonRpcTransportPair();
+                    pair.b.onMessage(frame => { void pair.b.send(frame); });
+                    return pair.a;
+                },
+            });
+            void connection.closed.then(() => registration.dispose());
+        },
+    });
+    const cli = fileURLToPath(new URL('../dist/linkrpc.js', import.meta.url));
+    const env = { ...process.env };
+    delete env.NODE_OPTIONS;
+    const child = spawn(process.execPath, [
+        '-e',
+        `process.on('message', () => { process.disconnect(); process.emit('SIGTERM'); }); process.argv.splice(1, 0, ${JSON.stringify(cli)}); import(${JSON.stringify(new URL('../dist/linkrpc.js', import.meta.url).href)});`,
+        'hub', '--context', ':empty', '--no-use-env', '--no-sign',
+        '--endpoint', `${host.endpoint}?token=upstream-token`,
+        'json-rpc-export', '--target-endpoint', 'listen:ws://127.0.0.1:0',
+        '--target-token', 'export-token',
+        '--serviceIdPattern', 'hediet/**/ahp/*',
+    ], { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', 'ipc'] });
+    let stderr = '';
+    child.stderr!.on('data', chunk => { stderr += chunk; });
+    const exited = once(child, 'exit');
+    const sockets: WebSocket[] = [];
+    try {
+        await expect.poll(() => {
+            if (child.exitCode !== null) throw new Error(stderr);
+            return /listening at (ws:\/\/\S+)/.exec(stderr)?.[1];
+        }, { timeout: 10_000 }).toBeTruthy();
+        const endpoint = /listening at (ws:\/\/\S+)/.exec(stderr)![1];
+        const socket = new WebSocket(`${endpoint}hediet/pc2/ahp/editor?tkn=export-token`);
+        sockets.push(socket);
+        await new Promise<void>((resolve, reject) => {
+            socket.addEventListener('open', () => resolve(), { once: true });
+            socket.addEventListener('error', reject, { once: true });
+        });
+        const response = new Promise<JsonValue>(resolve => {
+            socket.addEventListener('message', event => resolve(JSON.parse(event.data)), { once: true });
+        });
+        socket.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }));
+        expect(await response).toEqual({ jsonrpc: '2.0', id: 1, method: 'ping' });
+        child.send('shutdown');
+        expect(await exited).toEqual([0, null]);
+    } finally {
+        for (const socket of sockets) socket.close();
+        if (child.exitCode === null && child.signalCode === null) {
+            child.kill();
+            await exited;
+        }
+        host.dispose();
+        await host.closed;
+    }
+});

@@ -335,8 +335,50 @@ describe('JSON-RPC WebSocket export', () => {
         { routes: [routes[0], routes[0]] },
         { routes: [{ serviceId: '', path: '/foo' }] },
         { routes: [{ serviceId: 'foo', path: '/a/../b' }] },
+        { routes: [], serviceIdPatterns: [''] },
+        { routes: [], serviceIdPatterns: ['/hediet/*/ahp/*'] },
+        { routes: [], serviceIdPatterns: ['hediet/*/ahp/'] },
+        { routes: [], serviceIdPatterns: ['hediet/a**b/ahp'] },
+        { routes: [], serviceIdPatterns: ['hediet/../ahp'] },
     ])('rejects invalid startup configuration: %j', invalid => {
         expect(() => validateJsonRpcExport({ targetEndpoint, token, routes, ...invalid })).toThrow();
+    });
+
+    it('routes matching paths directly to service IDs when serviceIdPatterns are configured', async () => {
+        const opened: string[] = [];
+        const server = await startJsonRpcWebSocketExport({
+            targetEndpoint,
+            token,
+            serviceIdPatterns: ['hediet/**/ahp/*', 'exact/service'],
+            openTransport: async serviceId => {
+                opened.push(serviceId);
+                const pair = new JsonRpcTransportPair();
+                pair.b.onMessage(frame => { void pair.b.send(frame); });
+                return pair.a;
+            },
+            onError: () => {},
+        });
+        servers.push(server);
+        for (const serviceId of ['hediet/pc2/ahp/editor', 'hediet/ahp/standalone', 'hediet/a/b/ahp/c', 'exact/service']) {
+            const client = await connect(server, `/${serviceId}`);
+            const reply = message(client);
+            client.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: serviceId }));
+            expect(await reply).toEqual({ jsonrpc: '2.0', id: 1, method: serviceId });
+        }
+        expect(opened).toEqual(['hediet/pc2/ahp/editor', 'hediet/ahp/standalone', 'hediet/a/b/ahp/c', 'exact/service']);
+        for (const denied of ['/other/pc2/ahp/editor', '/hediet/pc2/ahp/a/b', '/hediet/pc2/compute', '/exact/service/extra', '/']) {
+            const client = new WebSocket(`${server.endpoint.slice(0, -1)}${denied}?tkn=${token}`);
+            clients.push(client);
+            const status = await new Promise<number>(resolve => {
+                client.on('error', () => {});
+                client.on('unexpected-response', (_req, res) => {
+                    res.resume();
+                    resolve(res.statusCode!);
+                    client.terminate();
+                });
+            });
+            expect(status).toBe(404);
+        }
     });
 
     it('accepts a URI token without including it in readiness', async () => {
