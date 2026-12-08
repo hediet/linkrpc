@@ -224,7 +224,7 @@ describe("policy", () => {
 			mappedLan: await decide(lan, "::ffff:10.1.2.3"),
 			publicAddress: await decide(lan, "8.8.8.8"),
 			loopbackDenied: await decide(lan, "127.0.0.1"),
-			loopbackAllowed: await decide(lanAndLoopback, "localhost"),
+			loopbackAllowed: await decide(lanAndLoopback, "127.0.0.1"),
 			wrongPort: await decide(loopbackPolicy([9222]), "127.0.0.1"),
 		}).toMatchInlineSnapshot(`
 			{
@@ -236,6 +236,7 @@ describe("policy", () => {
 			  "wrongPort": "denied",
 			}
 		`);
+		expect(["127.0.0.1", "::1"]).toContain(await decide(lanAndLoopback, "localhost"));
 	});
 });
 
