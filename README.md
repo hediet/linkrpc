@@ -21,8 +21,11 @@ under [`rust/crates/`](./rust/crates).
 The [per-user hub daemon](typescript/packages/linkrpc-hub-daemon) runs a hub in
 the background at login, supervises configured services from a hot-reloaded
 config file, and lets local applications connect through a private socket. The
-[desktop app](https://github.com/hediet/linkrpc-studio/tree/main/apps/linkrpc-hub-desktop) manages it from a
+[desktop app](https://github.com/hediet/linkrpc-studio/tree/main/apps/linkrpc-studio) manages it from a
 tray icon.
+
+To connect a desktop and laptop for VS Code Agent Host Protocol (AHP) sessions
+and remote commands, see the [VS Code AHP mesh setup guide](docs/vscode-ahp-mesh-setup.md).
 
 The published Rust `linkrpc` crate also ships the generic
 [`linkrpc-codegen` CLI](rust/docs/codegen-cli.md): LinkRPC definitions become
