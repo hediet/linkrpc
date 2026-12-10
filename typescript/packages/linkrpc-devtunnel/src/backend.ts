@@ -2,7 +2,12 @@ import type { Duplex } from 'node:stream';
 import crossSpawn from 'cross-spawn';
 import { ConnectionStatus, TunnelRelayTunnelClient, TunnelRelayTunnelHost } from '@microsoft/dev-tunnels-connections';
 import type { Tunnel } from '@microsoft/dev-tunnels-contracts';
-import { ManagementApiVersions, TunnelManagementHttpClient, type TunnelManagementClient } from '@microsoft/dev-tunnels-management';
+import {
+    ManagementApiVersions,
+    TunnelAuthenticationSchemes,
+    TunnelManagementHttpClient,
+    type TunnelManagementClient,
+} from '@microsoft/dev-tunnels-management';
 
 /** A hub's tunnel on the account. */
 export interface MeshTunnel {
@@ -54,6 +59,8 @@ const AZURE_CLI_TIMEOUT_MS = 60_000;
 const SESSION_OPTIONS = { keepAliveIntervalInSeconds: 15, enableReconnect: false };
 const MAX_KEEP_ALIVE_FAILURES = 3;
 
+export type DevTunnelAuthScheme = 'Bearer' | typeof TunnelAuthenticationSchemes.github;
+
 /**
  * Dev Tunnels through the official SDK. Tunnels are private (owner only) and
  * found by label; a tunnel's description is its hub service ID.
@@ -61,11 +68,11 @@ const MAX_KEEP_ALIVE_FAILURES = 3;
 export class DevTunnelsSdkBackend implements TunnelBackend {
     private readonly _management: TunnelManagementHttpClient;
 
-    constructor(accessToken: () => Promise<string>) {
+    constructor(accessToken: () => Promise<string>, scheme: DevTunnelAuthScheme = 'Bearer') {
         this._management = new TunnelManagementHttpClient(
             'linkrpc-devtunnel',
             ManagementApiVersions.Version20230927preview,
-            async () => `Bearer ${await accessToken()}`,
+            async () => `${scheme} ${await accessToken()}`,
         );
     }
 
@@ -182,6 +189,37 @@ export class AzureCliTokenSource {
             : result.expiresOn !== undefined ? Date.parse(result.expiresOn) : Date.now() + 30 * 60_000;
         this._cached = { token: result.accessToken, expiresAt };
         return result.accessToken;
+    }
+}
+
+const GITHUB_TOKEN_CACHE_MS = 5 * 60_000;
+
+/**
+ * Dev Tunnels access tokens from the GitHub CLI's sign-in (`gh auth login`, or
+ * `GH_TOKEN`/`GITHUB_TOKEN`). Cached briefly to avoid spawning `gh` on every poll.
+ */
+export class GitHubCliTokenSource {
+    private _cached: { readonly token: string; readonly expiresAt: number; } | undefined;
+    private _pending: Promise<string> | undefined;
+
+    constructor(private readonly _ghCli = 'gh') { }
+
+    public get(): Promise<string> {
+        if (this._cached && this._cached.expiresAt > Date.now()) {
+            return Promise.resolve(this._cached.token);
+        }
+        this._pending ??= this._fetch().finally(() => { this._pending = undefined; });
+        return this._pending;
+    }
+
+    private async _fetch(): Promise<string> {
+        const { code, stdout, stderr } = await _run(this._ghCli, ['auth', 'token'], AZURE_CLI_TIMEOUT_MS);
+        const token = stdout.trim();
+        if (code !== 0 || !token) {
+            throw new Error(`'${this._ghCli} auth token' failed (sign in with 'gh auth login'): ${(stderr || stdout).trim()}`);
+        }
+        this._cached = { token, expiresAt: Date.now() + GITHUB_TOKEN_CACHE_MS };
+        return token;
     }
 }
 
