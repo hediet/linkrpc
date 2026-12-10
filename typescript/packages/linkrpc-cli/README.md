@@ -9,6 +9,66 @@ interfaces (`hubrpc.defaults`, `hubrpc.directory`, `hubrpc.schemas`) are
 used to discover what the endpoint exposes. Generic RPC commands work with any
 reflected interface; compiled-in views add specialized CLI and TUI renderers.
 
+## Quick start
+
+```sh
+npm i -g @hediet/linkrpc-cli@next
+```
+
+### Talk to any LinkRPC endpoint
+
+```sh
+# Discover services, interfaces, and methods
+linkrpc --endpoint ws://127.0.0.1:7878 ls
+
+# Inspect an interface's JSON schema
+linkrpc --endpoint ws://127.0.0.1:7878 schema example.greeter
+
+# Call a method (flags or JSON params)
+linkrpc --endpoint ws://127.0.0.1:7878 call example.greeter::hello --param name=world
+linkrpc --endpoint ws://127.0.0.1:7878 call example.greeter::hello --params '{"name":"world"}'
+
+# Open the interactive terminal UI
+linkrpc --endpoint ws://127.0.0.1:7878 ui
+
+# Generate typed TypeScript bindings from a live server
+linkrpc --endpoint ws://127.0.0.1:7878 codegen --lang ts -o ./client.ts
+```
+
+### Work with your local Hub (and connected machines)
+
+`linkrpc hub ...` targets your per-user Hub daemon (bootstrapping it if needed)
+and signs calls with your CLI identity:
+
+```sh
+# List every reachable service across your local hub and connected peers
+linkrpc hub ls
+
+# Call a service on another machine (streams stdout/stderr live)
+linkrpc hub call 'alice/desktop/compute::linkrpc.computeNode.command::run' \
+  --params '{"command":"hostname"}'
+
+# Run a background service under the hub daemon and tail its logs
+linkrpc hub services run --id worker --detach -- node worker.js
+linkrpc hub services logs --id worker --follow
+
+# Export any Hub JSON-RPC services as local WebSockets (/<serviceId>)
+linkrpc hub json-rpc-export --target-endpoint listen:ws://127.0.0.1:8123 \
+  --target-token "$TOKEN" --serviceIdPattern 'alice/*/ahp/*'
+
+# Forward remote compute-node ports to http://<port>.<service>.localhost/
+linkrpc hub http-export --port 80
+```
+
+> **Windows PowerShell tip:** `.cmd` shims can strip quotes from inline JSON in
+> `--params '{...}'`. Pipe JSON via stdin instead:
+> `'{"command":"hostname"}' | linkrpc hub call '<service>::<iface>::<method>' --params -`.
+
+**Reference sections:** [Discovery & consent](#directory-discovery-and-consent) ·
+[Daemon-owned endpoints (`hub services`)](#daemon-owned-endpoints-hub-services) ·
+[Views](#views) · [Profiles](#profiles) · [Contexts](#contexts) ·
+[Endpoint syntax](#endpoint-syntax) · [All commands](#commands)
+
 ## Directory discovery and consent
 
 `linkrpc hub ls` first tries directory reads using its current identity and

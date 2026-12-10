@@ -7,6 +7,126 @@ message on the wire is a valid JSON-RPC message, and linkrpc adds just enough on
 strongly-typed services share one connection — an addressing grammar, built-in reflection,
 content-addressed interface identity, and optional layers for signing and capabilities.
 
+## Quick start
+
+```sh
+npm install @hediet/linkrpc zod
+```
+
+Describe an interface once with [Zod](https://zod.dev), serve it with
+`startEndpoint`, and call it from another process (or straight from
+[`@hediet/linkrpc-cli`](../linkrpc-cli/README.md)):
+
+```ts
+// shared.ts
+import { defineInterface, requestType, notificationType } from '@hediet/linkrpc';
+import { z } from 'zod';
+
+export const greeter = defineInterface(
+  { id: 'example.greeter', description: 'Greets people.' },
+  {
+    hello: requestType(
+      z.object({ name: z.string() }),
+      z.object({ greeting: z.string() }),
+    ),
+    shout: notificationType(z.object({ msg: z.string() })),
+  },
+);
+```
+
+```ts
+// server.ts
+import { LinkRpcConnection, startEndpoint } from '@hediet/linkrpc/node';
+import { greeter } from './shared.js';
+
+await startEndpoint({
+  endpoint: 'listen:ws://127.0.0.1:7878',
+  onConnection(peer) {
+    const conn = new LinkRpcConnection(peer.channel);
+    conn.register(greeter, {
+      hello: async ({ name }) => ({ greeting: `Hi, ${name}!` }),
+      shout: ({ msg }) => console.log('heard:', msg),
+    });
+    conn.enableReflection(); // exposes directory + schemas for CLI/codegen
+  },
+});
+```
+
+```ts
+// client.ts
+import { connectToHub } from '@hediet/linkrpc/node';
+import { greeter } from './shared.js';
+
+const { connection } = await connectToHub({ endpoint: 'ws://127.0.0.1:7878' });
+const g = connection.get(greeter);
+console.log(await g.hello({ name: 'world' })); // { greeting: 'Hi, world!' }
+g.shout({ msg: 'boom' });                      // fire-and-forget notification
+```
+
+Because reflection is enabled, you can also inspect and call it with zero client
+code:
+
+```sh
+linkrpc --endpoint ws://127.0.0.1:7878 ls
+linkrpc --endpoint ws://127.0.0.1:7878 call example.greeter::hello --param name=world
+```
+
+**Jump to:** [How linkrpc works](#how-linkrpc-works) | [Streaming](#streaming) |
+[Reflection](#reflection--discoverability-built-in) | [Typed errors](#typed-application-errors) |
+[Node endpoints](#node-endpoint-startup) | [Browser & HTTP](#direct-browser-hub-connections) |
+[Identity & capabilities](#identity--capabilities)
+
+## How linkrpc works
+
+```mermaid
+sequenceDiagram
+    actor App as Consumer application
+    participant Caller as Consumer LinkRPC node
+    participant Hub as Hub (optional intermediary)
+    participant Provider as Provider LinkRPC node
+    participant Service as Service handlers
+
+    Note over Caller,Provider: Reliable, ordered, bidirectional transport<br/>NDJSON, WebSocket, or stdio
+    Caller->>Hub: hubrpc.directory::list / hubrpc.schemas::get
+    Hub-->>Caller: Services, interface schemas, and hashes
+
+    opt The target call is capability-gated
+        Caller->>Hub: hubAccess::request
+        Hub-->>Caller: Scoped signed capabilities
+    end
+
+    App->>Caller: Typed call
+    Caller->>Hub: JSON-RPC request<br/>service::interface::member<br/>+ optional signature and capabilities
+    Hub->>Hub: If required, verify identity and capability<br/>Route and rewrite correlation id
+    Hub->>Provider: Forwarded request
+    Provider->>Service: Validate params and invoke member
+
+    opt Long-running or bidirectional call
+        Service-->>Provider: Typed stream payload
+        Provider-->>Hub: $stream::send(requestId)
+        Hub-->>Caller: $stream::send(rewritten requestId)
+        Caller-->>App: Progress or partial result
+    end
+
+    Service-->>Provider: Typed result or enumerated error
+    Provider-->>Hub: JSON-RPC response
+    Hub-->>Caller: Correlated response
+    Caller-->>App: Typed result
+
+    Note over Caller,Provider: Caller and provider are per-call roles.<br/>Either node may play both roles concurrently.
+```
+
+The **nodes** are the protocol participants: each is one endpoint of one bidirectional connection.
+The **hub** is optional; on a direct connection the consumer node talks to the provider node without
+the routing and access-broker steps. A **service** is a concrete provider of one or more typed
+interfaces. Reflection exposes those interfaces at the connection boundary, while signatures identify
+the caller and capabilities authorize specific calls. Optional metadata stays inside reserved
+`$hubrpc`-prefixed `params` members, so peers that only implement the Core profile can still handle
+ungated calls.
+
+Pass the wrong shape and TypeScript stops you at compile time; if a bad value reaches the wire
+anyway, the provider rejects it with a JSON-RPC `-32602 invalidParams`.
+
 ## HTTP clients and servers
 
 The browser-compatible `@hediet/linkrpc/http/client` and separate
@@ -361,131 +481,6 @@ Arguments must not themselves be
 optional: express optionality with `z.optional(Value)` in the template. Validation
 of instances uses LinkRPC's normalized structural JSON Schema subset, not
 equivalence of arbitrary validation code or refinements.
-
-## How linkrpc works
-
-```mermaid
-sequenceDiagram
-    actor App as Consumer application
-    participant Caller as Consumer LinkRPC node
-    participant Hub as Hub (optional intermediary)
-    participant Provider as Provider LinkRPC node
-    participant Service as Service handlers
-
-    Note over Caller,Provider: Reliable, ordered, bidirectional transport<br/>NDJSON, WebSocket, or stdio
-    Caller->>Hub: hubrpc.directory::list / hubrpc.schemas::get
-    Hub-->>Caller: Services, interface schemas, and hashes
-
-    opt The target call is capability-gated
-        Caller->>Hub: hubAccess::request
-        Hub-->>Caller: Scoped signed capabilities
-    end
-
-    App->>Caller: Typed call
-    Caller->>Hub: JSON-RPC request<br/>service::interface::member<br/>+ optional signature and capabilities
-    Hub->>Hub: If required, verify identity and capability<br/>Route and rewrite correlation id
-    Hub->>Provider: Forwarded request
-    Provider->>Service: Validate params and invoke member
-
-    opt Long-running or bidirectional call
-        Service-->>Provider: Typed stream payload
-        Provider-->>Hub: $stream::send(requestId)
-        Hub-->>Caller: $stream::send(rewritten requestId)
-        Caller-->>App: Progress or partial result
-    end
-
-    Service-->>Provider: Typed result or enumerated error
-    Provider-->>Hub: JSON-RPC response
-    Hub-->>Caller: Correlated response
-    Caller-->>App: Typed result
-
-    Note over Caller,Provider: Caller and provider are per-call roles.<br/>Either node may play both roles concurrently.
-```
-
-The **nodes** are the protocol participants: each is one endpoint of one bidirectional connection.
-The **hub** is optional; on a direct connection the consumer node talks to the provider node without
-the routing and access-broker steps. A **service** is a concrete provider of one or more typed
-interfaces. Reflection exposes those interfaces at the connection boundary, while signatures identify
-the caller and capabilities authorize specific calls. Optional metadata stays inside reserved
-`$hubrpc`-prefixed `params` members, so peers that only implement the Core profile can still handle
-ungated calls.
-
-You describe an interface once with [zod](https://zod.dev) schemas. The same definition gives you a
-fully-typed client *and* type-checked server handlers, and validates params and results at runtime.
-
-```ts
-// shared.ts
-import { defineInterface, requestType, notificationType } from '@hediet/linkrpc';
-import { z } from 'zod';
-
-export const greeter = defineInterface(
-    { id: 'test.greeter', description: 'Greets people.' },
-    {
-        hello: requestType(
-            z.object({ name: z.string() }),
-            z.object({ greeting: z.string() }),
-        ),
-        shout: notificationType(z.object({ msg: z.string() })),
-    },
-);
-```
-
-Put the interface in `shared.ts`, then serve it over a WebSocket:
-
-```ts
-// server.ts
-import { LinkRpcConnection } from '@hediet/linkrpc';
-import { WebSocketServer } from '@hediet/linkrpc-hub/hub/server/node';
-import { greeter } from './shared.js';
-
-const token = process.env.LINKRPC_TOKEN;
-if (!token) throw new Error('LINKRPC_TOKEN is required');
-
-const listener = await WebSocketServer.start({
-    host: '127.0.0.1',
-    port: 7878,
-    isTokenAccepted: async candidate => candidate === token,
-});
-
-listener.setConnectionHandler(transport => {
-    const connection = LinkRpcConnection.fromTransport(transport);
-    connection.register(greeter, {
-        hello: async ({ name }) => ({ greeting: `Hi, ${name}!` }),
-        shout: ({ msg }) => console.log('heard:', msg),
-    });
-});
-```
-
-Connect from another process — the generated proxy remains fully typed:
-
-```ts
-// client.ts
-import { LinkRpcConnection } from '@hediet/linkrpc';
-import {
-    openWebSocket,
-    runInitializeHandshake,
-    WebSocketTransport,
-} from '@hediet/linkrpc/node';
-import { greeter } from './shared.js';
-
-const token = process.env.LINKRPC_TOKEN;
-if (!token) throw new Error('LINKRPC_TOKEN is required');
-
-const socket = await openWebSocket('ws://127.0.0.1:7878');
-const transport = new WebSocketTransport(socket);
-await runInitializeHandshake(transport, {
-    kind: 'client',
-    token,
-});
-
-const client = LinkRpcConnection.fromTransport(transport);
-const g = client.get(greeter);                          // typed proxy
-await g.hello({ name: 'world' });                       // → { greeting: 'Hi, world!' }
-g.shout({ msg: 'boom' });                               // fire-and-forget notification
-```
-
-Pass the wrong shape and TypeScript stops you at compile time; if a bad value reaches the wire
-anyway, the provider rejects it with a JSON-RPC `-32602 invalidParams`.
 
 ## Static contracts and reusable bindings
 
