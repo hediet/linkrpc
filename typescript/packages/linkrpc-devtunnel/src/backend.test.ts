@@ -2,7 +2,7 @@ import { TunnelRelayTunnelHost } from '@microsoft/dev-tunnels-connections';
 import type { Tunnel } from '@microsoft/dev-tunnels-contracts';
 import type { TunnelManagementClient, TunnelRequestOptions } from '@microsoft/dev-tunnels-management';
 import { expect, it } from 'vitest';
-import { isSdkCancellation, keepPortsOnTunnelRefresh } from './backend';
+import { DevTunnelsSdkBackend, GitHubCliTokenSource, isSdkCancellation, keepPortsOnTunnelRefresh } from './backend';
 
 it('recognizes the Dev Tunnels SDK cancellation error, and only it', () => {
     // Mirrors `@microsoft/dev-tunnels-ssh`'s `CancellationError`, a plain Error subclass.
@@ -62,4 +62,18 @@ it('keeps the hub port when the SDK refreshes an expired host token', async () =
         ],
       }
     `);
+});
+
+it('formats Authorization header with the configured auth scheme', async () => {
+    const azure = new DevTunnelsSdkBackend(async () => 'az-tok');
+    const github = new DevTunnelsSdkBackend(async () => 'gh-tok', 'github');
+    const getAuth = (b: DevTunnelsSdkBackend) =>
+        (b as unknown as { _management: { userTokenCallback(): Promise<string>; }; })._management.userTokenCallback();
+    expect(await getAuth(azure)).toBe('Bearer az-tok');
+    expect(await getAuth(github)).toBe('github gh-tok');
+});
+
+it('reports a clear error when gh CLI is unavailable', async () => {
+    const source = new GitHubCliTokenSource('nonexistent-gh-cli-binary-for-test');
+    await expect(source.get()).rejects.toThrow(/auth token.*gh auth login/);
 });

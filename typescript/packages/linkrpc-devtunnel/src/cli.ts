@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 import { openHubChannel } from '@hediet/linkrpc/node';
 import { HubHome, readEndpointDiscovery } from '@hediet/linkrpc-hub-daemon/client';
-import { Command } from 'commander';
-import { AzureCliTokenSource, DevTunnelsSdkBackend, isSdkCancellation } from './backend';
+import { Command, Option } from 'commander';
+import { TunnelAuthenticationSchemes } from '@microsoft/dev-tunnels-management';
+import { AzureCliTokenSource, DevTunnelsSdkBackend, GitHubCliTokenSource, isSdkCancellation } from './backend';
 import { fromHubChannel } from './forward';
 import { DevTunnelMesh } from './mesh';
 
 interface Options {
     readonly host: boolean;
     readonly connect: boolean;
+    readonly auth: 'azure' | 'github';
     readonly azureCli: string;
+    readonly ghCli: string;
     readonly hubEndpoint?: string;
     readonly discoveryInterval: string;
 }
@@ -17,10 +20,12 @@ interface Options {
 const program = new Command('linkrpc-devtunnel')
     .description('Connect the local LinkRPC hub to the hubs on your other machines through private Dev Tunnels. '
         + 'Run it as a hub daemon service whose serviceId is the namespace shared by your hub IDs '
-        + '(e.g. "me" for hubs "me/pc" and "me/laptop"). Signs in through the Azure CLI (`az login`).')
+        + '(e.g. "me" for hubs "me/pc" and "me/laptop"). Signs in through the Azure CLI (`az login`) or GitHub CLI (`gh auth login`).')
     .option('--no-host', 'do not host this hub\'s tunnel')
     .option('--no-connect', 'do not connect to the other hubs')
-    .option('--azure-cli <path>', 'Azure CLI executable', 'az')
+    .addOption(new Option('--auth <provider>', 'account provider for Dev Tunnels authentication').choices(['azure', 'github']).default('azure'))
+    .option('--azure-cli <path>', 'Azure CLI executable (for --auth azure)', 'az')
+    .option('--gh-cli <path>', 'GitHub CLI executable (for --auth github)', 'gh')
     .option('--hub-endpoint <path>', 'the hub\'s application endpoint (default: the local hub daemon\'s)')
     .option('--discovery-interval <seconds>', 'how often to look for peer hubs', '30')
     .action(async (options: Options) => {
@@ -29,9 +34,17 @@ const program = new Command('linkrpc-devtunnel')
             if (!isSdkCancellation(reason)) throw reason;
             log('ignored a cancelled Dev Tunnels operation');
         });
-        const tokens = new AzureCliTokenSource(options.azureCli);
+        const backend = options.auth === 'github'
+            ? (() => {
+                const tokens = new GitHubCliTokenSource(options.ghCli);
+                return new DevTunnelsSdkBackend(() => tokens.get(), TunnelAuthenticationSchemes.github);
+            })()
+            : (() => {
+                const tokens = new AzureCliTokenSource(options.azureCli);
+                return new DevTunnelsSdkBackend(() => tokens.get());
+            })();
         const mesh = await DevTunnelMesh.start({
-            backend: new DevTunnelsSdkBackend(() => tokens.get()),
+            backend,
             openLocal: async () => fromHubChannel(await openHubChannel()),
             appEndpoint: options.hubEndpoint ?? _localAppEndpoint(log),
             host: options.host,

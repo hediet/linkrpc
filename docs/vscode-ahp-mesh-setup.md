@@ -15,8 +15,9 @@ mesh so VS Code on either machine can reach the other's Agent Host Protocol
 
 - **Node.js 22+**
 - **VS Code Insiders**
-- **Azure CLI (`az`)** — used by `linkrpc-devtunnel` to obtain Dev Tunnels
-  tokens (`az login`)
+- **Azure CLI (`az`)** *or* **GitHub CLI (`gh`)** — used by `linkrpc-devtunnel`
+  to obtain Dev Tunnels tokens (`az login` by default, or `gh auth login` with
+  `--auth github`)
 
 ## 1. Install and sign in (both machines)
 
@@ -127,7 +128,9 @@ turn green in LinkRPC Studio. (Add `ahp-export` to the desktop config too if
 you want to open laptop sessions from the desktop.)
 
 > If `az` is not on the daemon's `PATH`, pass `"--azure-cli", "<full path to az>"`
-> to `linkrpc-devtunnel`.
+> to `linkrpc-devtunnel`. To authenticate with a GitHub account instead of a
+> Microsoft account, run `gh auth login` on both machines and pass
+> `"--auth", "github"` to `linkrpc-devtunnel`.
 
 ## 4. Connect VS Code on the laptop
 

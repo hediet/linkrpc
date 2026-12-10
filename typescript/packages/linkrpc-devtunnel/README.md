@@ -2,8 +2,8 @@
 
 Connects the LinkRPC hubs on your machines through private
 [Dev Tunnels](https://learn.microsoft.com/azure/developer/dev-tunnels/), signed
-in with your Microsoft account. Machines may come and go; each hub reaches the
-hubs that are currently online.
+in with your Microsoft (`az login`) or GitHub (`gh auth login`) account.
+Machines may come and go; each hub reaches the hubs that are currently online.
 
 ## Setup
 
@@ -23,9 +23,15 @@ that namespace:
 }
 ```
 
-Sign in once per machine with the Azure CLI: `az login`. The service gets Dev
-Tunnels tokens with `az account get-access-token`; no app registration is
-needed. Pass `--azure-cli <path>` if `az` is not on the service's `PATH`.
+Sign in once per machine with either:
+
+- **Microsoft account (default):** `az login`. The service gets Dev Tunnels
+  tokens with `az account get-access-token`; no app registration is needed. Pass
+  `--azure-cli <path>` if `az` is not on the service's `PATH`.
+- **GitHub account:** `gh auth login`, and pass `--auth github` to
+  `linkrpc-devtunnel`. The service gets tokens with `gh auth token` (pass
+  `--gh-cli <path>` if `gh` is not on `PATH`). All machines in the mesh must
+  use the same account.
 
 A call to `me/laptop/...` on the PC then reaches the laptop's hub, and
 `linkrpc hub ls` on any machine lists the services of all online hubs:
@@ -73,5 +79,6 @@ open on its compute node.
 - The hub's application endpoint must not require a token; remote hubs cannot
   present one.
 
-Options: `--no-host`, `--no-connect`, `--azure-cli <path>`,
-`--hub-endpoint <path>`, `--discovery-interval <seconds>`.
+Options: `--auth azure|github`, `--no-host`, `--no-connect`,
+`--azure-cli <path>`, `--gh-cli <path>`, `--hub-endpoint <path>`,
+`--discovery-interval <seconds>`.
