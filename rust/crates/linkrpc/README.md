@@ -9,7 +9,7 @@ Add the published package to your project:
 
 ```toml
 [dependencies]
-linkrpc = "0.1.0"
+linkrpc = "0.3.0"
 ```
 
 The `linkrpc-macros` dependency is included automatically; its procedural macros
@@ -48,6 +48,82 @@ From that one trait you get:
 | `PizzaService` (rewritten) | the trait your provider implements (`&self`, `&CallCtx`-first) |
 | `PizzaServiceServer` | an `InterfaceHandler` adapter — register it and serve |
 | `PizzaServiceClient` | a typed caller proxy with plain `async fn` methods |
+
+**Jump to:** [Serving & calling](#serving-and-calling) |
+[Reflection](#reflection--discoverability-built-in) | [Layered protocol](#a-layered-protocol) |
+[Crates](#the-crates) | [Typed errors](#typed-application-errors) |
+[Content-hashed interfaces](#why-content-hashed-interfaces) | [Identity & grants](#identity--hub-capability-grants-optional)
+
+## Serving and calling
+
+A connection wraps any message transport and hosts a live registry of interfaces. Registering an
+interface also lets you opt into reflection, so peers can discover and introspect your services
+with no prior knowledge.
+
+```rust
+use linkrpc::prelude::*;
+use std::sync::Arc;
+
+// in-memory pair for tests; real transports live in `linkrpc-tokio`
+let (a, b) = transport_pair();
+let client_conn = LinkRpcConnection::new(Box::new(a));
+let server_conn = LinkRpcConnection::new(Box::new(b));
+
+server_conn.register(
+    Arc::new(pizza_service::interface()),
+    Arc::new(PizzaServiceServer::new(Arc::new(Shop::default()))) as Arc<dyn InterfaceHandler>,
+    RegisterOptions::default(),
+)?;
+server_conn.enable_reflection();   // directory / schemas / defaults, for free
+
+let pizza = PizzaServiceClient::new(client_conn.clone());
+tokio::spawn(async move { server_conn.run().await });
+tokio::spawn(async move { client_conn.run().await });
+
+let confirmation = pizza.order(PizzaKind::Pepperoni, Size::Large, 2).await?;
+```
+
+See [`crates/linkrpc-tokio/tests/macro_pizza.rs`](../linkrpc-tokio/tests/macro_pizza.rs) for the full
+runnable example.
+
+## Reflection — discoverability built in
+
+Calling `enable_reflection()` exposes three standard interfaces backed by the connection's live
+registry:
+
+- **`hubrpc.directory`** — which services and interfaces this connection serves (each with its `id@hash`).
+- **`hubrpc.schemas`** — the full schema for any advertised interface.
+- **`hubrpc.defaults`** — the connection's preset service/interface, if any.
+
+Because a node's contract is observable from the boundary, tools and conformance checkers can
+discover what a node offers rather than being told.
+
+## A layered protocol
+
+linkrpc is built in additive layers. Lower layers stand alone; higher ones ride in reserved
+`$hubrpc`-prefixed members that a peer who doesn't implement them treats as opaque. That's what lets
+a minimal "Core" node and a full "Capability" node interoperate on any call that needs no gated
+authority.
+
+| Layer | What it adds |
+|---|---|
+| Messages | JSON-RPC envelope, `::` method grammar, error codes |
+| Transport | framed whole-message byte stream + endpoint URIs |
+| Interfaces | schema format, JSON Schema subset, the interface hash |
+| Reflection | `hubrpc.directory` / `.schemas` / `.defaults` |
+| Streaming *(optional)* | in-flight correlated stream messages |
+| Identity *(optional)* | Ed25519-signed calls |
+| Capabilities *(optional)* | signed grants + an authorization gate |
+
+The full normative protocol lives in the repository's shared [`spec/`](../../../spec) directory.
+
+## The crates
+
+| Crate | Contents |
+|---|---|
+| **`linkrpc`** (this crate) | protocol core, schema/hashing, the connection runtime, reflection |
+| **`linkrpc-macros`** | the `#[link_rpc_interface]` procedural macro |
+| **`linkrpc-tokio`** | Tokio transports (NDJSON over Unix sockets, named pipes, and stdio; WebSockets) and `LINKRPC_ENDPOINT` entry points (`start_endpoint`, `host_participant`, `connect_to_hub`); see its [README](../linkrpc-tokio/README.md) |
 
 ## Typed application errors
 
@@ -320,77 +396,6 @@ Runtime message shapes are unchanged.
 
 The [shared-schema interoperability fixture](../../../interop/shared-schemas) measures
 the reduction and exercises the CLI-generated TypeScript and JSON-generated Rust peers.
-
-## Serving and calling
-
-A connection wraps any message transport and hosts a live registry of interfaces. Registering an
-interface also lets you opt into reflection, so peers can discover and introspect your services
-with no prior knowledge.
-
-```rust
-use linkrpc::prelude::*;
-use std::sync::Arc;
-
-// in-memory pair for tests; real transports live in `linkrpc-tokio`
-let (a, b) = transport_pair();
-let client_conn = LinkRpcConnection::new(Box::new(a));
-let server_conn = LinkRpcConnection::new(Box::new(b));
-
-server_conn.register(
-    Arc::new(pizza_service::interface()),
-    Arc::new(PizzaServiceServer::new(Arc::new(Shop::default()))) as Arc<dyn InterfaceHandler>,
-    RegisterOptions::default(),
-)?;
-server_conn.enable_reflection();   // directory / schemas / defaults, for free
-
-let pizza = PizzaServiceClient::new(client_conn.clone());
-tokio::spawn(async move { server_conn.run().await });
-tokio::spawn(async move { client_conn.run().await });
-
-let confirmation = pizza.order(PizzaKind::Pepperoni, Size::Large, 2).await?;
-```
-
-See [`crates/linkrpc-tokio/tests/macro_pizza.rs`](../linkrpc-tokio/tests/macro_pizza.rs) for the full
-runnable example.
-
-## Reflection — discoverability built in
-
-Calling `enable_reflection()` exposes three standard interfaces backed by the connection's live
-registry:
-
-- **`hubrpc.directory`** — which services and interfaces this connection serves (each with its `id@hash`).
-- **`hubrpc.schemas`** — the full schema for any advertised interface.
-- **`hubrpc.defaults`** — the connection's preset service/interface, if any.
-
-Because a node's contract is observable from the boundary, tools and conformance checkers can
-discover what a node offers rather than being told.
-
-## A layered protocol
-
-linkrpc is built in additive layers. Lower layers stand alone; higher ones ride in reserved
-`$hubrpc`-prefixed members that a peer who doesn't implement them treats as opaque. That's what lets
-a minimal "Core" node and a full "Capability" node interoperate on any call that needs no gated
-authority.
-
-| Layer | What it adds |
-|---|---|
-| Messages | JSON-RPC envelope, `::` method grammar, error codes |
-| Transport | framed whole-message byte stream + endpoint URIs |
-| Interfaces | schema format, JSON Schema subset, the interface hash |
-| Reflection | `hubrpc.directory` / `.schemas` / `.defaults` |
-| Streaming *(optional)* | in-flight correlated stream messages |
-| Identity *(optional)* | Ed25519-signed calls |
-| Capabilities *(optional)* | signed grants + an authorization gate |
-
-The full normative protocol lives in the repository's shared [`spec/`](../../../spec) directory.
-
-## The crates
-
-| Crate | Contents |
-|---|---|
-| **`linkrpc`** (this crate) | protocol core, schema/hashing, the connection runtime, reflection |
-| **`linkrpc-macros`** | the `#[link_rpc_interface]` procedural macro |
-| **`linkrpc-tokio`** | Tokio transports (NDJSON over Unix sockets, named pipes, and stdio; WebSockets) and `LINKRPC_ENDPOINT` entry points (`start_endpoint`, `host_participant`, `connect_to_hub`); see its [README](../linkrpc-tokio/README.md) |
 
 ## Status
 
