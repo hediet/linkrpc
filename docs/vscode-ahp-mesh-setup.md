@@ -7,7 +7,7 @@ mesh so VS Code on either machine can reach the other's Agent Host Protocol
 - No VPN, no open ports, and no cloning or building from source.
 - Machines connect through private, owner-only
   [Dev Tunnels](https://learn.microsoft.com/azure/developer/dev-tunnels/)
-  signed in with your Microsoft account.
+  signed in with your Microsoft or GitHub account.
 - Every cross-machine call is signed and verified against each hub's trusted
   `rootPrincipalIds`.
 
@@ -28,7 +28,9 @@ linkrpc-studio
 ```
 
 Prebuilt Electron and PTY binaries are downloaded automatically (no native build
-toolchain needed).
+toolchain needed). On a fresh Windows machine, if PowerShell blocks `.ps1`
+shims, run `Set-ExecutionPolicy RemoteSigned -Scope CurrentUser` once (or use
+`cmd.exe`).
 
 In the **LinkRPC Hub** tray window (`linkrpc-studio`):
 
@@ -185,8 +187,17 @@ linkrpc hub call 'alice/laptop/compute::linkrpc.computeNode.filesystem::readFile
 **List agent sessions on the desktop or laptop:**
 
 ```sh
-linkrpc hub call 'alice/desktop/ahp/ahp.code-insiders-standalone::ahp::listSessions' --params '{}'
-linkrpc hub call 'alice/laptop/ahp/ahp.code-insiders-editor::ahp::listSessions' --params '{}'
+# bash / zsh
+linkrpc hub call 'alice/desktop/ahp/ahp.code-insiders-standalone::ahp::listSessions' \
+  --params '{"channel":"ahp-root://"}'
+linkrpc hub call 'alice/laptop/ahp/ahp.code-insiders-editor::ahp::listSessions' \
+  --params '{"channel":"ahp-root://"}'
+```
+
+```powershell
+# PowerShell
+'{"channel":"ahp-root://"}' |
+  linkrpc hub call 'alice/desktop/ahp/ahp.code-insiders-standalone::ahp::listSessions' --params -
 ```
 
 **Start a new agent session on the desktop:**
