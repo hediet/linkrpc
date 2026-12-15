@@ -11,7 +11,7 @@ import type { IMessageTransport } from '../transport/messageTransport';
 export class NdjsonTransport implements IMessageTransport {
     private _listener: ((m: JsonRpcMessage) => void) | undefined;
     private readonly _buffer: JsonRpcMessage[] = [];
-    private _residual = '';
+    private readonly _residualChunks: string[] = [];
     private _closed = false;
     private readonly _onDataEvent = (chunk: string) => this._onData(chunk);
     private readonly _onEndEvent = () => this.dispose();
@@ -56,25 +56,46 @@ export class NdjsonTransport implements IMessageTransport {
         this._output.removeListener('error', this._onEndEvent);
         this._listener = undefined;
         this._buffer.length = 0;
-        this._residual = '';
+        this._residualChunks.length = 0;
         this._onClose?.();
     }
 
     private _onData(chunk: string): void {
-        this._residual += chunk;
-        let nl: number;
-        while ((nl = this._residual.indexOf('\n')) >= 0) {
-            const line = this._residual.slice(0, nl).trim();
-            this._residual = this._residual.slice(nl + 1);
-            if (!line) continue;
-            let parsed: JsonRpcMessage;
-            try {
-                parsed = JSON.parse(line) as JsonRpcMessage;
-            } catch {
-                continue;
-            }
-            this._deliver(parsed);
+        if (!chunk) return;
+        let nl = chunk.indexOf('\n');
+        if (nl < 0) {
+            this._residualChunks.push(chunk);
+            return;
         }
+        let firstLine: string;
+        if (this._residualChunks.length > 0) {
+            this._residualChunks.push(chunk.slice(0, nl));
+            firstLine = this._residualChunks.join('');
+            this._residualChunks.length = 0;
+        } else {
+            firstLine = chunk.slice(0, nl);
+        }
+        this._parseAndDeliver(firstLine);
+        let start = nl + 1;
+        while (!this._closed && (nl = chunk.indexOf('\n', start)) >= 0) {
+            this._parseAndDeliver(chunk.slice(start, nl));
+            start = nl + 1;
+        }
+        if (!this._closed && start < chunk.length) {
+            this._residualChunks.push(chunk.slice(start));
+        }
+    }
+
+    private _parseAndDeliver(rawLine: string): void {
+        const line = rawLine.trim();
+        if (!line) return;
+        let parsed: JsonRpcMessage;
+        try {
+            parsed = JSON.parse(line) as JsonRpcMessage;
+        } catch {
+            return;
+        }
+        this._deliver(parsed);
     }
 
     private _deliver(m: JsonRpcMessage): void {
