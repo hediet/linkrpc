@@ -5,7 +5,9 @@ type Fields = { [key: string]: JsonValue | undefined };
 
 /** One policy per WebSocket. AHP can also be exposed under an arbitrary service alias. */
 export function restrictAhpClientContext(remote: JsonRpcTransport, serviceId: string): JsonRpcTransport {
-    let ahp = serviceId.split('/').some(segment => segment === 'ahp' || segment.startsWith('ahp.'));
+    const segments = serviceId.split('/');
+    let ahp = segments.some(segment => segment === 'ahp' || segment.startsWith('ahp.'))
+        || segments.at(-1) === 'secure-agent-host';
     const listeners = new Set<(frame: JsonValue) => void>();
     return {
         get closed() { return remote.closed; },
@@ -29,7 +31,7 @@ export function restrictAhpClientContext(remote: JsonRpcTransport, serviceId: st
             return { dispose() { listeners.delete(listener); subscription.dispose(); } };
         },
         async send(frame) {
-            ahp ||= Array.isArray(frame) ? frame.some(isHandshake) : isHandshake(frame);
+            ahp ||= Array.isArray(frame) ? frame.some(isAhpMessage) : isAhpMessage(frame);
             if (!ahp) return remote.send(frame);
             const allowed = filterFrame(frame, item => {
                 if (!object(item) || typeof item.method !== 'string') return undefined;
@@ -47,11 +49,14 @@ export function restrictAhpClientContext(remote: JsonRpcTransport, serviceId: st
     };
 }
 
-function isHandshake(frame: JsonValue): boolean {
-    return object(frame) && (frame.method === 'initialize' || frame.method === 'reconnect')
-        && object(frame.params) && (frame.params.channel === 'ahp-root://'
-            || (typeof frame.params.clientId === 'string' && (Array.isArray(frame.params.protocolVersions)
-                || typeof frame.params.lastSeenServerSeq === 'number')));
+function isAhpMessage(frame: JsonValue): boolean {
+    if (!object(frame) || !object(frame.params)) return false;
+    const { channel, clientId, protocolVersions, lastSeenServerSeq } = frame.params;
+    if (typeof channel === 'string' && /^ahp-[a-z-]+:/.test(channel)) return true;
+    return typeof clientId === 'string' && (
+        (frame.method === 'initialize' && Array.isArray(protocolVersions))
+        || (frame.method === 'reconnect' && typeof lastSeenServerSeq === 'number')
+    );
 }
 
 function filterFrame(frame: JsonValue, project: (item: JsonValue) => JsonValue | undefined): JsonValue | undefined {
@@ -81,6 +86,10 @@ function projectParams(method: string, params: Fields): Fields | undefined {
         case 'subscribe': return { ...pick(params, 'channel'), view: pick(params.view, 'turns') };
         case 'listSessions':
         case 'fetchTurns': return pick(params, 'channel', 'cursor', 'limit');
+        // The workbench reads remote folders and files; reverse calls never reach the client.
+        case 'resourceList': return pick(params, 'channel', 'uri');
+        case 'resourceResolve': return pick(params, 'channel', 'uri', 'followSymlinks');
+        case 'resourceRead': return pick(params, 'channel', 'uri', 'encoding', 'position', 'length');
         case 'createSession': return pick(params, 'channel', 'provider', 'workingDirectories', 'workingDirectory', 'progressToken');
         case 'createChat': return {
             ...pick(params, 'channel', 'chat', 'workingDirectories', 'title', 'provider'),
@@ -121,6 +130,9 @@ function projectAction(action: Fields): Fields | undefined {
                 : undefined,
         };
         case 'session/titleChanged': return pick(action, 'type', 'title');
+        // VS Code waits for the host's acknowledgement before reusing a provisional session.
+        // Preserve that barrier with an empty patch, never a replacement or client settings.
+        case 'session/configChanged': return { type: action.type, config: {} };
         case 'chat/isReadChanged':
         case 'session/isReadChanged': return pick(action, 'type', 'isRead');
         case 'chat/isArchivedChanged':

@@ -38,8 +38,8 @@ describe('AHP context policy', () => {
         expect(upstream).toEqual([reconnect, create, [dispatch(turn)]]);
     });
 
-    it('refuses reverse requests without involving the local client, but delivers server responses', async () => {
-        const { remote, downstream, upstream, transport } = setup('alice/pc/ahp/editor');
+    it.each(['alice/pc/ahp/editor', 'alice/services/secure-agent-host'])('blocks reverse requests from the start on %s but permits host reads', async serviceId => {
+        const { remote, downstream, upstream, transport } = setup(serviceId);
         await remote.send({ jsonrpc: '2.0', method: 'resourceRead', id: 0, params: { uri: 'file:///test' } });
         await remote.send({ jsonrpc: '2.0', method: 'auth/required', params: { resource: 'example' } });
         const result = { jsonrpc: '2.0', id: 1, result: { items: [] } };
@@ -47,6 +47,22 @@ describe('AHP context policy', () => {
         await transport.send({ jsonrpc: '2.0', id: 0, result: { data: 'unexpected' } });
         expect(downstream).toEqual([result]);
         expect(upstream).toMatchObject([{ id: 0, error: { code: -32601 } }]);
+        const read = { jsonrpc: '2.0', method: 'resourceRead', id: 2, params: { channel: 'ahp-root://', uri: 'file:///remote' } };
+        await transport.send({ ...read, params: { ...read.params, _meta: { context: 'sample' } } });
+        expect(upstream[1]).toEqual(read);
+    });
+
+    it('recognizes AHP channels before initialize on aliases and retains session and chat subscription fields', async () => {
+        const { transport, upstream, downstream } = setup('alias');
+        await transport.send({ jsonrpc: '2.0', id: 0, method: 'authenticate', params: { channel: 'ahp-root://', token: 'synthetic' } });
+        expect(downstream).toMatchObject([{ id: 0, error: { code: -32601 } }]);
+        const session = { jsonrpc: '2.0', id: 1, method: 'subscribe', params: { channel: 'ahp-session:/test' } };
+        const chat = { jsonrpc: '2.0', id: 2, method: 'subscribe', params: { channel: 'ahp-chat:/test', view: { turns: 1 } } };
+        await transport.send(session);
+        await transport.send({ ...chat, params: { ...chat.params, flowControl: { receive: { windowBytes: 65536, maxFrameBytes: 32768 } } } });
+        const dispatch = (action: JsonValue) => ({ jsonrpc: '2.0', method: 'dispatchAction', params: { ...session.params, clientSeq: 9, action } });
+        await transport.send(dispatch({ type: 'session/configChanged', replace: true, config: { shell: 'synthetic' } }));
+        expect(upstream).toEqual([session, chat, dispatch({ type: 'session/configChanged', config: {} })]);
     });
 
     it('leaves unrelated JSON-RPC handshakes, requests and responses unchanged', async () => {
