@@ -90,7 +90,8 @@ it('exports two routes through the built CLI and shuts down gracefully', { timeo
     }
 });
 
-it('exports matching service IDs directly at /<serviceId> via --serviceIdPattern', { timeout: 20_000 }, async () => {
+it.each([false, true])('exports matching AHP service IDs with exact client context opt-in: %s', { timeout: 20_000 }, async trusted => {
+    const upstream: JsonValue[] = [];
     const host = await startEndpoint({
         endpoint: 'listen:ws://127.0.0.1:0',
         token: 'upstream-token',
@@ -101,7 +102,10 @@ it('exports matching service IDs directly at /<serviceId> via --serviceIdPattern
                 serviceId: 'hediet/pc2/ahp/editor',
                 openTransport: async () => {
                     const pair = new JsonRpcTransportPair();
-                    pair.b.onMessage(frame => { void pair.b.send(frame); });
+                    pair.b.onMessage(frame => {
+                        upstream.push(frame);
+                        void pair.b.send({ jsonrpc: '2.0', id: upstream.length, result: {} });
+                    });
                     return pair.a;
                 },
             });
@@ -119,6 +123,8 @@ it('exports matching service IDs directly at /<serviceId> via --serviceIdPattern
         'json-rpc-export', '--target-endpoint', 'listen:ws://127.0.0.1:0',
         '--target-token', 'export-token',
         '--serviceIdPattern', 'hediet/**/ahp/*',
+        '--allow-ahp-client-context', 'hediet/pc2/ahp/other',
+        ...(trusted ? ['--allow-ahp-client-context', 'hediet/pc2/ahp/editor'] : []),
     ], { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', 'ipc'] });
     let stderr = '';
     child.stderr!.on('data', chunk => { stderr += chunk; });
@@ -136,11 +142,22 @@ it('exports matching service IDs directly at /<serviceId> via --serviceIdPattern
             socket.addEventListener('open', () => resolve(), { once: true });
             socket.addEventListener('error', reject, { once: true });
         });
-        const response = new Promise<JsonValue>(resolve => {
+        const send = (frame: JsonValue) => new Promise<JsonValue>(resolve => {
             socket.addEventListener('message', event => resolve(JSON.parse(event.data)), { once: true });
+            socket.send(JSON.stringify(frame));
         });
-        socket.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }));
-        expect(await response).toEqual({ jsonrpc: '2.0', id: 1, method: 'ping' });
+        const channel = 'ahp-root://';
+        const params = { channel, clientId: 'test', protocolVersions: ['1.0.0'], initialSubscriptions: [channel] };
+        const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+            ...params, capabilities: { mcpApps: {} }, clientInfo: { name: 'Test' }, _meta: { device: 'sample' },
+        } };
+        const auth = { jsonrpc: '2.0', id: 2, method: 'authenticate', params: {
+            channel, resource: 'https://copilot.example.invalid', token: 'synthetic-client-auth', idToken: 'synthetic-id',
+        } };
+        expect(await send(initialize)).toEqual({ jsonrpc: '2.0', id: 1, result: {} });
+        expect(await send(auth)).toMatchObject(trusted ? { id: 2, result: {} } : { id: 2, error: { code: -32601 } });
+        expect(upstream).toEqual(trusted ? [initialize, auth] : [{ ...initialize, params }]);
+        expect(stderr).not.toContain('synthetic-client-auth');
         child.send('shutdown');
         expect(await exited).toEqual([0, null]);
     } finally {

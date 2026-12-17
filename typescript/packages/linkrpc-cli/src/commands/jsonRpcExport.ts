@@ -6,6 +6,7 @@ import {
     type JsonRpcWebSocketExport,
 } from '@hediet/linkrpc-infra/json-rpc/node';
 import type { CliConnection } from '@hediet/linkrpc-client-internal';
+import { restrictAhpClientContext } from './ahpClientContext';
 
 /** Preserve option order so a missing path cannot shift subsequent service mappings. */
 export class JsonRpcExportRoutes {
@@ -36,15 +37,20 @@ export async function jsonRpcExportCommand(options: {
     readonly tokenQueryParameters?: readonly string[];
     readonly routes?: readonly JsonRpcExportRoute[];
     readonly serviceIdPatterns?: readonly string[];
+    readonly allowAhpClientContext?: readonly string[];
     readonly onError: (error: Error) => void;
 }): Promise<JsonRpcWebSocketExport> {
     const connection = new LinkRpcConnection(options.local.rpcChannel);
     return startJsonRpcWebSocketExport({
         ...options,
-        openTransport: (serviceId, signal) => connectRawJsonRpcTransport(
-            connection.service(serviceId).get(jsonRpcConnectionInterface),
-            undefined,
-            signal,
-        ),
+        openTransport: async (serviceId, signal) => {
+            const remote = await connectRawJsonRpcTransport(
+                connection.service(serviceId).get(jsonRpcConnectionInterface),
+                undefined,
+                signal,
+            );
+            return options.allowAhpClientContext?.includes(serviceId)
+                ? remote : restrictAhpClientContext(remote, serviceId);
+        },
     });
 }
