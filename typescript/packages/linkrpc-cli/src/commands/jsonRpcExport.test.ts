@@ -15,6 +15,33 @@ describe('AHP context policy', () => {
         return { transport, remote: pair.b, upstream, downstream };
     }
 
+    it.each(['initialize', 'reconnect'])('keeps only literal true URI format flags on %s', async method => {
+        const { transport, upstream } = setup('alias');
+        const channel = 'ahp-root://';
+        const frame = { jsonrpc: '2.0', id: 1, method };
+        const params = {
+            channel, clientId: 'synthetic',
+            ...(method === 'initialize'
+                ? { protocolVersions: ['1.2.0'], initialSubscriptions: [channel] }
+                : { lastSeenServerSeq: 7, subscriptions: [channel, 'ahp-session:/example'] }),
+        };
+        const flags = { 'vscode.ahpSessionUris': true, 'vscode.ahpChatUris': true };
+        const extra = { 'vscode.clientProxy': true, 'vscode.multipleChatProviders': true, token: 'synthetic', unknown: { nested: true } };
+        const send = (_meta: JsonValue) => transport.send({ ...frame, params: { ...params, _meta } });
+        await send({ ...flags, ...extra });
+        await send({ ...flags, 'vscode.ahpSessionUris': 'true' });
+        await send({ ...flags, 'vscode.ahpChatUris': 1 });
+        await send({ ...extra, 'vscode.ahpSessionUris': false, 'vscode.ahpChatUris': { value: true } });
+        await send([flags]);
+        expect(upstream).toStrictEqual([
+            { ...frame, params: { ...params, _meta: flags } },
+            { ...frame, params: { ...params, _meta: { 'vscode.ahpChatUris': true } } },
+            { ...frame, params: { ...params, _meta: { 'vscode.ahpSessionUris': true } } },
+            { ...frame, params },
+            { ...frame, params },
+        ]);
+    });
+
     it('keeps chat and session operations but strips contributions on an aliased reconnect', async () => {
         const { transport, upstream } = setup('alias');
         const channel = 'ahp-session:/example';
