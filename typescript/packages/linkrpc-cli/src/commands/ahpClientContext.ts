@@ -77,8 +77,22 @@ function denied(id: string | number): JsonValue {
 // Request ordinary snapshots, not byte-counted windows: filtering changes frame lengths.
 function projectParams(method: string, params: Fields): Fields | undefined {
     switch (method) {
-        case 'initialize': return pick(params, 'channel', 'protocolVersions', 'clientId', 'initialSubscriptions');
-        case 'reconnect': return pick(params, 'channel', 'clientId', 'lastSeenServerSeq', 'subscriptions');
+        case 'initialize':
+        case 'reconnect': {
+            const handshake = method === 'initialize'
+                ? pick(params, 'channel', 'protocolVersions', 'clientId', 'initialSubscriptions')
+                : pick(params, 'channel', 'clientId', 'lastSeenServerSeq', 'subscriptions');
+            // On reconnect the host remembers VS Code's client type but renegotiates URI formats.
+            // Without these flags it hides modern sessions and opaque chats from that client.
+            if (object(params._meta)) {
+                const formats: Fields = {};
+                for (const key of ['vscode.ahpSessionUris', 'vscode.ahpChatUris']) {
+                    if (params._meta[key] === true) formats[key] = true;
+                }
+                if (Object.keys(formats).length) handshake._meta = formats;
+            }
+            return handshake;
+        }
         case 'ping':
         case 'unsubscribe':
         case 'disposeChat':
