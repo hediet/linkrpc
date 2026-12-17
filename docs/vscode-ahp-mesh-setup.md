@@ -153,6 +153,14 @@ With `--serviceIdPattern "alice/*/ahp/*"`, the WebSocket path is simply
 `/alice/laptop/ahp/ahp.code-insiders-editor`) works without changing
 `ahp-export`.
 
+The exporter defaults to basic AHP chat and session operations. Local tools,
+skills, customizations, attachments, and authentication (including Copilot
+tokens) stay on the client. Use a host with its own sign-in. To trust a
+specific host with **all** client context, add
+`--allow-ahp-client-context alice/desktop/ahp/ahp.code-insiders-standalone`
+to the exporter arguments and restart it. See the
+[CLI policy and limitations](../typescript/packages/linkrpc-cli/README.md#json-rpc-export).
+
 ## 5. Verify and try sample CLI calls
 
 All commands below work identically from either machine.

@@ -1341,13 +1341,15 @@ Batch options:
                 return value;
             })
             .option('--serviceIdPattern <pattern>', 'Allow clients to connect at /<serviceId> when matching this glob (* = segment, ** = any segments); repeatable', collectOption)
-            .action(async (opts: { targetEndpoint: string; targetToken?: string; targetTokenQueryParam?: readonly string[]; serviceIdPattern?: readonly string[] }) => {
+            .option('--allow-ahp-client-context <serviceId>', 'Trust this exact service ID with all AHP client data, including credentials and tools (repeatable)', collectOption)
+            .action(async (opts: { targetEndpoint: string; targetToken?: string; targetTokenQueryParam?: readonly string[]; serviceIdPattern?: readonly string[]; allowAhpClientContext?: readonly string[] }) => {
                 const options = {
                     targetEndpoint: opts.targetEndpoint,
                     token: opts.targetToken,
                     tokenQueryParameters: opts.targetTokenQueryParam,
                     routes: exportRoutes.getRoutes(),
                     serviceIdPatterns: opts.serviceIdPattern,
+                    allowAhpClientContext: opts.allowAhpClientContext,
                 };
                 validateJsonRpcExport(options);
                 const localEp = needEndpoint(endpoint);

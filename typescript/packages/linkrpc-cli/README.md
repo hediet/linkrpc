@@ -888,6 +888,8 @@ frame, and each remote frame is written as one JSON line:
 hub --endpoint unix:/run/hub.sock json-rpc-stdio language-server
 ```
 
+#### JSON-RPC export
+
 `json-rpc-export` maps multiple Hub JSON-RPC services to distinct paths on one listener:
 
 ```sh
@@ -908,7 +910,11 @@ linkrpc hub json-rpc-export \
   --serviceId bar --path /bar
 ```
 
-Each `--serviceId` must be followed by its `--path`; a leading slash is optional. Missing pairs, duplicate paths, invalid patterns, and unsupported endpoints fail before connecting to the Hub. Each WebSocket client opens an independent `<serviceId>::jsonRpcConnection::connectRaw` session, including clients on the same route. Requests, responses, notifications, and server-initiated requests pass unchanged, without a `hubrpc::initialize` handshake.
+Each `--serviceId` must be followed by its `--path`; a leading slash is optional. Missing pairs, duplicate paths, invalid patterns, and unsupported endpoints fail before connecting to the Hub. Each WebSocket client opens an independent `<serviceId>::jsonRpcConnection::connectRaw` session, including clients on the same route. Generic JSON-RPC passes unchanged, without a `hubrpc::initialize` handshake.
+
+**AHP client context is off by default.** This applies to service IDs with an `ahp` or `ahp.*` segment and to AHP `initialize`/`reconnect` handshakes on aliases. The CLI forwards core protocol fields, session/chat operations, working directories, submitted text, model IDs, confirmations and answers. It does not forward client authentication (including Copilot tokens), tools, skills, customizations, client capabilities, metadata, drafts, attachments, arbitrary configuration, or client tool results. It uses ordinary snapshots rather than windowed frames and rejects reverse requests. Unsupported requests get a local JSON-RPC error; unsupported notifications are dropped. Hosts requiring client sign-in and features outside this subset may not work. Authenticate on the host independently. This does not redact user-submitted text, remove previously shared data, or restrict tools already on the host.
+
+Only for a trusted destination, add `--allow-ahp-client-context me/devbox/ahp/ahp.code-insiders-standalone` to restore **unfiltered, bidirectional** forwarding, including credentials. Repeat for each exact service ID (not the path or a glob). The flag does not add routes. It applies to every client and path reaching that service through this listener; clients cannot opt in via the URL.
 
 The nonempty export token is separate from the source Hub credentials. Clients authenticate during the WebSocket upgrade with `Authorization: Bearer <token>` or a configured query parameter. Without `--target-token-query-param`, the accepted query names are `tkn` (VS Code sends its `connectionToken` under this name) and `token`. Supplying the repeatable option replaces those defaults: for example `--target-token-query-param connectionToken --target-token-query-param api_key` accepts either custom name. Bearer headers remain accepted. Exactly one credential is required: duplicate query parameters, multiple Authorization headers, or a header combined with a recognized query parameter are rejected, even if their values match. Unrecognized parameters are not credentials.
 
