@@ -43,7 +43,7 @@ describe("LinkRPC explore scenario catalog", () => {
             );
             expect(browse).toMatchObject({
                 kind: "browse",
-                total: 23,
+                total: 24,
                 nextCursor: "20",
             });
             expect((browse as { entries: unknown[] }).entries).toHaveLength(20);
