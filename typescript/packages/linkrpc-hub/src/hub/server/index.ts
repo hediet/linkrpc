@@ -82,7 +82,7 @@ export type {
     TokenIdentityStoreOptions,
 } from './tokenIdentityStore';
 export type { AccessConsumer, AccessDecision, AccessDirectArgs, AccessDirectDecision, AccessDuration, AccessExtendArgs, AccessExtendDecision, AccessExtendMember, AccessRequestArgs, AccessSlotBinding, HubAccessHandlers, RegisterHubAccessOptions } from './hubAccessService';
-export { registerHubServiceIdRegistry, withRequestIdContext } from './hubRegister';
+export { hubServiceIdLeaseInterface, registerHubServiceIdRegistry, withRequestIdContext } from './hubRegister';
 export type { HubRegisterOptions, RegisterCallContext } from './hubRegister';
 export { withVerifiedSignature } from './verifiedSignature';
 export { withForwardedCallGate, withFullyQualifiedCallGate } from './forwardedCallGate';

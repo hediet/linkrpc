@@ -18,6 +18,9 @@ export const ServiceStateSchema = z.enum([
 ]);
 export type ServiceState = z.infer<typeof ServiceStateSchema>;
 
+export const SharingActionSchema = z.enum(['start', 'extend', 'stop']);
+export type SharingAction = z.infer<typeof SharingActionSchema>;
+
 export const ServiceStatusSchema = z.object({
     name: z.string(),
     description: z.string().optional(),
@@ -38,6 +41,13 @@ export const ServiceStatusSchema = z.object({
         at: z.number(),
     }).optional(),
     error: z.string().optional(),
+    /** Available on configured Hub connections with signature and capability checks. */
+    sharing: z.object({
+        prefix: z.string(),
+        state: z.enum(['off', 'pending', 'active']),
+        expiresAtMs: z.number().optional(),
+        error: z.string().optional(),
+    }).optional(),
     /** Whether this service comes from the daemon config file or `linkrpc.managedEndpoints`. */
     source: z.enum(['config', 'managed']).optional(),
     /** Present when `source` is `'managed'`. */
@@ -114,6 +124,8 @@ export const hubDaemonManagementInterface = defineInterface(
         /** Persistently enable or disable a service in the config file. */
         setServiceEnabled: requestType(z.object({ name: z.string(), enabled: z.boolean() }), z.object({})),
         restartService: requestType(z.object({ name: z.string() }), z.object({})),
+        /** Publish this Hub's namespace for one hour, add an hour, or withdraw it. */
+        setUplinkSharing: requestType(z.object({ name: z.string(), action: SharingActionSchema }), z.object({})),
         getServiceLogs: requestType(
             z.object({ name: z.string(), limit: z.number().int().positive().optional() }),
             z.object({ lines: z.array(LogLineSchema) }),

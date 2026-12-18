@@ -50,6 +50,8 @@ interface PendingForward {
      * sequential id) to a request that was actually routed elsewhere.
      */
     readonly target: IMessageTransport;
+    /** Only calls routed through this particular claim are cancelled on revocation. */
+    readonly lease?: PrefixLease;
     /**
      * Idle-timeout handle. Armed when the request is forwarded, reset on
      * every stream message (incl. keepalive pings), and cleared when the
@@ -130,6 +132,12 @@ const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60_000;
 /** Minimal disposable handle; calling `dispose` detaches the link. */
 export interface IDisposable {
     dispose(): void;
+}
+
+export interface PrefixLease extends IDisposable {
+    readonly expiresAtMs: number;
+    readonly closed: Promise<void>;
+    extend(expiresAtMs: number): void;
 }
 
 /** A snapshot row from {@link Hub.pendingRequests}: one in-flight forward. */
@@ -220,6 +228,7 @@ export class Hub {
     public readonly nodeId: string;
 
     private readonly _table = new ForwardingTable<IMessageTransport>();
+    private readonly _leases = new Map<ServiceId, PrefixLease>();
     private readonly _links = new Set<IMessageTransport>();
     private readonly _pending = new Map<string, PendingForward>();
 
@@ -552,7 +561,9 @@ export class Hub {
         link.setListener(undefined);
         this._links.delete(link);
         this._topology.cleanupLink(link);
-        this._table.deleteByValue(link);
+        for (const prefix of this._table.deleteByValue(link)) {
+            this._leases.get(prefix)?.dispose();
+        }
         if (this._uplink === link) {
             this._uplink = undefined;
         }
@@ -639,9 +650,56 @@ export class Hub {
         this.attach(link, { routePrefixes: [prefix] });
     }
 
+    /** A temporary claim on an existing link. Its other routes and calls stay up. */
+    public leasePrefix(link: IMessageTransport, prefix: ServiceId, expiresAtMs: number): PrefixLease {
+        if (!this._links.has(link)) throw new Error('Cannot lease a prefix on a detached link');
+        this._validatePrefixClaim(prefix);
+        if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now()) {
+            throw new Error('A lease needs a future expiry');
+        }
+        let timer: ReturnType<typeof setTimeout>;
+        let resolveClosed!: () => void;
+        const schedule = () => {
+            const remaining = expiresAtMs - Date.now();
+            if (remaining <= 0) lease.dispose();
+            else timer = setTimeout(schedule, Math.min(remaining, 0x7fffffff));
+        };
+        const lease: PrefixLease = {
+            closed: new Promise(resolve => { resolveClosed = resolve; }),
+            get expiresAtMs() { return expiresAtMs; },
+            extend: next => {
+                if (this._leases.get(prefix) !== lease || !this._leaseActive(lease)) {
+                    throw new Error('The lease has ended');
+                }
+                if (!Number.isSafeInteger(next) || next <= expiresAtMs) throw new Error('Expected a later expiry');
+                expiresAtMs = next;
+                clearTimeout(timer);
+                schedule();
+            },
+            dispose: () => {
+                if (this._leases.get(prefix) !== lease) return;
+                this._leases.delete(prefix);
+                clearTimeout(timer);
+                resolveClosed();
+                if (!this._table.delete(prefix)) return; // Detach already removed the route and will fail its calls.
+                for (const [id, p] of [...this._pending]) {
+                    if (p.lease !== lease) continue;
+                    this._cancelPending(id, p, StreamControlReason.clientDisconnected, ErrorCode.peerDisconnected, 'Service sharing ended');
+                }
+                this._fireRoutingChanged();
+            },
+        };
+        this._leases.set(prefix, lease);
+        this._claimPrefix(link, prefix);
+        schedule();
+        this._fireRoutingChanged();
+        return lease;
+    }
+
     private _validatePrefixClaim(prefix: ServiceId): void {
         const err = validatePrefix(prefix);
         if (err) throw new Error(`claimPrefix: ${err}`);
+        this._leaseActive(this._leases.get(prefix));
         if (this._table.has(prefix)) {
             throw new Error(`claimPrefix: prefix '${prefix}' is already claimed`);
         }
@@ -654,6 +712,11 @@ export class Hub {
     }
 
     public releasePrefix(prefix: ServiceId): boolean {
+        const lease = this._leases.get(prefix);
+        if (lease) {
+            lease.dispose();
+            return true;
+        }
         const released = this._table.delete(prefix);
         if (released) {
             this._log?.debug(`${this._tag()}release prefix '${prefix}'`);
@@ -951,13 +1014,24 @@ export class Hub {
             return { kind: 'loopback', link: this._loopback };
         }
         const match = this._table.longestPrefixMatch(parsed.serviceId);
-        if (match) return { kind: 'prefix', link: match.value, prefix: match.prefix };
+        if (match) {
+            const lease = this._leases.get(match.prefix);
+            if (lease && !this._leaseActive(lease)) return { kind: 'uplink', link: undefined };
+            return { kind: 'prefix', link: match.value, prefix: match.prefix };
+        }
         // No table hit: fall back to the default route, unless that *is*
         // where the message came from (a loop with no owner downstream).
         if (this._uplink !== undefined && this._uplink === from) {
             return { kind: 'uplink', link: undefined };
         }
         return { kind: 'uplink', link: this._uplink };
+    }
+
+    /** A sleeping host can resume with messages queued ahead of the expiry timer. */
+    private _leaseActive(lease: PrefixLease | undefined): boolean {
+        if (!lease || Date.now() < lease.expiresAtMs) return true;
+        lease.dispose();
+        return false;
     }
 
     private _routeRequest(from: IMessageTransport, req: JsonRpcRequest): void {
@@ -988,6 +1062,7 @@ export class Hub {
             origin: from,
             originalId: req.id,
             target,
+            lease: res.kind === 'prefix' ? this._leases.get(res.prefix) : undefined,
             method: req.method,
             startedAtMs: Date.now(),
         });
@@ -1087,7 +1162,7 @@ export class Hub {
         // Only the link the request was forwarded to may answer it. This
         // blocks a malicious downstream from forging a reply (with a guessed
         // sequential id) to a request routed to a different link.
-        if (from !== pending.target) return;
+        if (from !== pending.target || !this._leaseActive(pending.lease)) return;
         this._deletePending(key);
         if (this._transitObservers.size !== 0) {
             this._emit({
@@ -1140,7 +1215,7 @@ export class Hub {
             // request was forwarded to may stream back toward the caller.
             const key = String(p.requestId);
             const pending = this._pending.get(key);
-            if (!pending || from !== pending.target) {
+            if (!pending || from !== pending.target || !this._leaseActive(pending.lease)) {
                 this._log?.trace(
                     `${this._tag()}drop unroutable toCaller '${STREAM_METHOD}' requestId=${String(p.requestId)}`,
                 );
@@ -1159,6 +1234,7 @@ export class Hub {
         // rewrite `requestId` to the hub-local id the target was handed.
         for (const [hubId, pending] of this._pending) {
             if (pending.origin === from && String(pending.originalId) === String(p.requestId)) {
+                if (!this._leaseActive(pending.lease)) return;
                 this._resetIdle(hubId);
                 void pending.target.send(_withRequestId(note, Number(hubId)));
                 this._emitStream(
@@ -1211,8 +1287,12 @@ export class Hub {
         const p = this._pending.get(key);
         if (!p) return;
         this._log?.warn(`${this._tag()}request idle-timed-out (hubId=${key}); cancelling + failing origin`);
-        this._injectCancel(p.target, key, StreamControlReason.idleTimeout);
+        this._cancelPending(key, p, StreamControlReason.idleTimeout, ErrorCode.requestTimeout, 'request idle-timed-out');
+    }
+
+    private _cancelPending(key: string, p: PendingForward, reason: string, code: number, message: string): void {
         this._deletePending(key);
+        this._injectCancel(p.target, key, reason);
         if (this._transitObservers.size !== 0) {
             this._emit({
                 timeMs: Date.now(),
@@ -1222,15 +1302,10 @@ export class Hub {
                 disposition: 'forwarded',
                 kind: 'response',
                 method: p.method,
-                error: { code: ErrorCode.requestTimeout, message: 'request idle-timed-out' },
+                error: { code, message },
             });
         }
-        this._replyError(
-            p.origin,
-            p.originalId,
-            ErrorCode.requestTimeout,
-            'request idle-timed-out',
-        );
+        this._replyError(p.origin, p.originalId, code, message);
     }
 
     /**

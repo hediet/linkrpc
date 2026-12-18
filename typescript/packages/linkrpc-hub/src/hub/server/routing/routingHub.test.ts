@@ -95,6 +95,80 @@ function streamMsgs(e: Endpoint): Array<{ requestId: RequestId; payload: unknown
 }
 
 describe('Hub routing', () => {
+    it('expires only the leased route, cancelling its stream but not another call on the same link', async () => {
+        vi.useFakeTimers();
+        try {
+            const hub = new Hub();
+            const caller = attachEndpoint(hub);
+            const pair = new TransportPair();
+            const owner = new Endpoint(pair.b);
+            hub.claimPrefix(pair.a, 'permanent');
+            const lease = hub.leasePrefix(pair.a, 'temporary', Date.now() + 1_000);
+            expect(() => hub.leasePrefix(pair.a, 'temporary', Date.now() + 2_000)).toThrow(/already claimed/);
+            const stream = caller.request('temporary/a::test::watch');
+            const ordinary = caller.request('permanent::test::work');
+            await vi.waitFor(() => expect(owner.inbox).toHaveLength(2));
+            lease.extend(lease.expiresAtMs + 1_000);
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(hub.claimedPrefixes()).toContain('temporary');
+            await vi.advanceTimersByTimeAsync(1_000);
+            await lease.closed;
+            await expect(stream).resolves.toMatchObject({ error: { code: ErrorCode.peerDisconnected } });
+            expect(streamMsgs(owner)).toMatchObject([{ control: { type: StreamControlType.cancel } }]);
+            expect(hub.claimedPrefixes()).toEqual(['permanent']);
+            owner.respond(owner.inbox.find((m): m is JsonRpcRequest => isRequest(m) && m.method.startsWith('permanent'))!, 'ok');
+            await expect(ordinary).resolves.toMatchObject({ result: 'ok' });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('checks wall time before forwarding after sleep and cannot revoke a later owner', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            const hub = new Hub();
+            const caller = attachEndpoint(hub);
+            const pair = new TransportPair();
+            const link = hub.attach(pair.a);
+            const lease = hub.leasePrefix(pair.a, 'temporary', Date.now() + 1_000);
+            vi.setSystemTime(lease.expiresAtMs);
+            await expect(caller.request('temporary::test::read')).resolves.toMatchObject({ error: { code: ErrorCode.methodNotFound } });
+            const next = hub.leasePrefix(pair.a, 'temporary', Date.now() + 1_000);
+            lease.dispose();
+            expect(() => lease.extend(Date.now() + 2_000)).toThrow(/ended/);
+            expect(hub.claimedPrefixes()).toContain('temporary');
+            link.dispose();
+            await next.closed;
+            expect(hub.claimedPrefixes()).toEqual([]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('publishes only valid lease transitions and never renews an expired claim', () => {
+        vi.useFakeTimers();
+        try {
+            const hub = new Hub();
+            const pair = new TransportPair();
+            const deadline = Date.now() + 1_000;
+            expect(() => hub.leasePrefix(pair.a, 'team', deadline)).toThrow(/detached/);
+            const link = hub.attach(pair.a);
+            const changes: string[][] = [];
+            hub.onDidChangeRouting(() => changes.push(hub.claimedPrefixes()));
+            for (const invalid of [Date.now(), deadline + 0.5, Infinity]) {
+                expect(() => hub.leasePrefix(pair.a, 'team', invalid)).toThrow(/future expiry/);
+            }
+            const lease = hub.leasePrefix(pair.a, 'team', deadline);
+            expect(() => lease.extend(deadline)).toThrow(/later expiry/);
+            vi.setSystemTime(deadline);
+            expect(() => lease.extend(deadline + 1_000)).toThrow(/ended/);
+            expect(changes).toEqual([['team'], []]);
+            link.dispose();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('expires silent requests after the default idle timeout', async () => {
         vi.useFakeTimers();
         try {

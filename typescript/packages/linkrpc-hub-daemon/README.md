@@ -191,6 +191,27 @@ namespace. `unix:`, `npipe:`, and `ws:` endpoints work the same way. The
 command's stderr appears in the service log; when it exits, the restart
 policy reconnects.
 
+### Sharing this Hub temporarily
+
+For a configured Hub socket or WebSocket connection with `forwardChecking`
+requiring signatures and capabilities, Studio can publish this Hub's
+`hubServiceId` and its descendants for one hour. Sharing is off by default.
+The private management method `setUplinkSharing` takes the connection `name`
+and `action` (`start`, `extend` by one hour, or `stop`). It is not served on
+the routed daemon service. `watchStatus` reports pending approval, the
+confirmed expiry, or a sharing error separately from connection health.
+
+The daemon requests permission for `<remoteHub>::hubServiceIdLease::hold`
+with `requestedPrefix` restricted to the local Hub ID. An approver trusted by
+both Hubs must approve the claim. Remote callers still need their own grants.
+The remote Hub must support leases; there is no fallback to permanent
+registration. Nested Hubs can reach the published namespace via a default
+route to that Hub.
+
+Closing Studio leaves the deadline in force. Both Hubs enforce it. Automatic
+reconnects use the original deadline and may need fresh approval. Stopping or
+restarting the connection or daemon clears sharing; the config is never edited.
+
 ### Application endpoint
 
 Applications connect to a fixed, per-user endpoint (shown by `status`):

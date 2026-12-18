@@ -152,7 +152,8 @@ export class RootOverlay<TContext = undefined> {
         if (this._disposed) return;
         this._disposed = true;
         this._splitter?.dispose();
+        // Closing the channel aborts pending root calls, including parked access requests.
+        this.root.close();
         this._rootPair.a.dispose();
-        this._rootPair.b.dispose();
     }
 }

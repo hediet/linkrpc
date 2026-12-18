@@ -2,11 +2,13 @@ import * as net from 'node:net';
 import { LinkRpcConnection, type IMessageTransport } from '@hediet/linkrpc';
 import { connectNdjson, parseEndpointUri, runInitializeHandshake, WebSocketTransport, type ResolvedEndpoint } from '@hediet/linkrpc/node';
 import { hubGrantedServiceIdInterface } from '@hediet/linkrpc/hub/common';
+import type { RunningHub } from '@hediet/linkrpc-hub';
 import { spawnCommand } from '@hediet/linkrpc-hub/spawn';
 import type { ManagedService } from './config';
 import { LogBuffer } from './logBuffer';
-import type { LogLine, ServiceStatus } from './managementInterface';
+import type { LogLine, ServiceStatus, SharingAction } from './managementInterface';
 import type { ServiceHost, ServiceSocket } from './supervisor';
+import { UplinkSharing } from './uplinkSharing';
 
 interface TransportHandle {
     readonly transport: IMessageTransport;
@@ -36,12 +38,14 @@ export class ConnectionSupervisor {
     private _service: ManagedService;
     private readonly _endpoint: ConnectableEndpoint;
     private readonly _logs = new LogBuffer();
+    private readonly _sharing: UplinkSharing | undefined;
 
     constructor(
         readonly name: string,
         service: ManagedService,
         private readonly _host: ServiceHost,
         private readonly _changed: () => void,
+        local?: { readonly hub: RunningHub; readonly prefix: string },
     ) {
         if (service.endpoint === undefined) throw new Error(`service '${name}' has no endpoint`);
         const endpoint = parseEndpointUri(service.endpoint);
@@ -50,6 +54,9 @@ export class ConnectionSupervisor {
         }
         this._endpoint = endpoint;
         this._service = service;
+        if (local && endpoint.kind !== 'cmd-stdio' && service.serviceId !== local.prefix) {
+            this._sharing = new UplinkSharing(local.hub, local.prefix, service.serviceId, _changed, line => this._logDaemon(line));
+        }
     }
 
     get service(): ManagedService { return this._service; }
@@ -58,7 +65,13 @@ export class ConnectionSupervisor {
             name: this.name, description: this._service.description, serviceId: this._service.serviceId,
             enabled: this._service.enabled, state: this._state, since: this._since,
             connections: this._state === 'running' ? 1 : 0, restarts: this._restarts, error: this._error,
+            sharing: this._sharing?.status,
         };
+    }
+    setSharing(action: SharingAction): void {
+        if (!this._sharing) throw new Error('Sharing requires a configured Hub connection with signature and capability checks');
+        if (action !== 'stop' && this._state !== 'running') throw new Error(`'${this.name}' is not connected`);
+        this._sharing.set(action);
     }
     logs(limit?: number): LogLine[] {
         return this._logs.lines(limit);
@@ -84,6 +97,7 @@ export class ConnectionSupervisor {
     }
     async dispose(): Promise<void> {
         ++this._generation;
+        this._sharing?.stop();
         clearTimeout(this._timer);
         this._cleanup();
         await this._pending;
@@ -105,9 +119,14 @@ export class ConnectionSupervisor {
             // Claims are performed before handing the transport to the remote endpoint.
             const registration = LinkRpcConnection.fromTransport(local.transport);
             await registration.get(hubGrantedServiceIdInterface).register({ serviceId: this._service.serviceId });
-            local.transport.setListener(message => target.transport.send(message));
-            target.transport.setListener(message => local.transport.send(message));
+            if (generation !== this._generation) return;
+            local.transport.setListener(message => target.transport.send(this._sharing?.outgoing(message) ?? message));
+            target.transport.setListener(message => {
+                this._sharing?.observeIncoming(message);
+                return local.transport.send(message);
+            });
             this._setState('running');
+            this._sharing?.connect();
             void Promise.race([local.closed, target.closed]).then(() => {
                 if (generation === this._generation) this._failed(generation, new Error('Endpoint disconnected'));
             });
@@ -120,6 +139,7 @@ export class ConnectionSupervisor {
         this._error = error instanceof Error ? error.message : String(error);
         this._logDaemon(this._error);
         if (this._service.restart === 'never') {
+            this._sharing?.stop();
             this._setState('failed');
         } else {
             this._setState('backoff');
@@ -131,6 +151,7 @@ export class ConnectionSupervisor {
         }
     }
     private _cleanup(): void {
+        this._sharing?.disconnect();
         this._target?.dispose(); this._target = undefined;
         this._local?.dispose(); this._local = undefined;
         this._socket?.dispose(); this._socket = undefined;

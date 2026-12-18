@@ -317,10 +317,10 @@ export class HubDaemon {
         await Promise.all(removed.map(name => this._removeService(name)));
         // New services are added synchronously, so lookups see them from here on.
         this._restartingHub = false;
-        await Promise.all(Object.entries(config.services).map(([name, service]) => this._applyService(name, service)));
+        await Promise.all(Object.entries(config.services).map(([name, service]) => this._applyService(name, service, config.hub)));
     }
 
-    private async _applyService(name: string, service: ManagedService): Promise<void> {
+    private async _applyService(name: string, service: ManagedService, config: HubConfig): Promise<void> {
         const existing = this._services.get(name);
         if (existing) {
             const change = classifyServiceChange(existing.service, service);
@@ -334,8 +334,11 @@ export class HubDaemon {
         } else {
             this._log.line(`[${name}] added`);
         }
+        const checks = config.forwardChecking;
+        const protectedHub = checks === true || (checks && checks.verifySignatures && checks.requireCapability);
         const supervisor = service.endpoint !== undefined
-            ? new ConnectionSupervisor(name, service, this._serviceHost, () => this._changed())
+            ? new ConnectionSupervisor(name, service, this._serviceHost, () => this._changed(),
+                protectedHub && this._hub ? { hub: this._hub, prefix: config.hubServiceId } : undefined)
             : new ServiceSupervisor(name, service, this._serviceHost, () => this._changed());
         this._services.set(name, supervisor);
         this._changed();
@@ -370,8 +373,8 @@ export class HubDaemon {
                     type: 'socket',
                     path: this._appPath,
                     handlers: [localEndpoint.token !== undefined
-                        ? { token: 'static', value: localEndpoint.token }
-                        : { token: 'anonymous' }],
+                        ? { token: 'static', value: localEndpoint.token, defaultRoute: false }
+                        : { token: 'anonymous', defaultRoute: false }],
                 },
             ],
         };
@@ -448,6 +451,12 @@ export class HubDaemon {
             },
             restartService: async ({ name }) => {
                 await this.restartService(name);
+                return {};
+            },
+            setUplinkSharing: ({ name, action }) => {
+                const service = this._service(name);
+                if (!(service instanceof ConnectionSupervisor)) throw new Error(`'${name}' is not a Hub connection`);
+                service.setSharing(action);
                 return {};
             },
             getServiceLogs: ({ name, limit }) => ({
