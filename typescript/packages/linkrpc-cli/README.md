@@ -141,6 +141,10 @@ hub services run --id worker --detach -- node worker.js
 hub services attach --id worker
 hub services stop --id worker
 
+# Stop automatically, even after detaching. Reset the remaining time without restarting:
+hub services run --id temporary --detach --ttl 1h -- node worker.js
+hub services configure --id temporary --ttl 30min
+
 # Run in a pseudoterminal (TTY); detach with Ctrl+B, then d:
 hub services run -x -t --id shell -- pwsh
 
@@ -174,6 +178,12 @@ failure. Persistent restarting endpoints resume when the daemon next starts,
 unless explicitly stopped. This does not arrange for the daemon itself to start
 after OS restart. Persistent `never` definitions remain stopped after daemon
 restart.
+
+`run`, `connect` and `configure` accept `--ttl <duration>`. The CLI sends a
+single absolute deadline (`expiresAtMs`, Unix milliseconds). At that time the
+daemon stops the process or disconnects the endpoint and removes its definition,
+even with `--persistent` or `--restart always`. Restarts and reconnects never
+reset this deadline. `configure --ttl` replaces it relative to now.
 
 Endpoint selection keeps the usual explicit flag / environment / context
 precedence, including `HUBRPC_*` aliases. An explicit `--context` suppresses the

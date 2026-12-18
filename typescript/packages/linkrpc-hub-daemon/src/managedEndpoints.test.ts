@@ -213,6 +213,52 @@ describe('managed endpoint RPC', { timeout: 30_000 }, () => {
         expect((await client.list({ namespace: 'other' })).map(value => value.id)).toEqual(['main']);
     });
 
+    it('extends a live service without replacing it and expires the restarted process at the new deadline', async () => {
+        const f = await fixture();
+        const client = await f.connect();
+        const source = processSource(undefined, { rpc: false });
+        const start = Date.now();
+        await client.create({ ...defaults, source, restart: 'always', expiresAtMs: start + 60_000 });
+        const original = await status(client, 'main', 'running');
+        await expect(client.create({ ...defaults, source, replace: true, expiresAtMs: start })).rejects.toThrow(/expired/);
+        const deadline = start + 120_000;
+        let pid: number;
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], shouldClearNativeTimers: true });
+        try {
+            expect(await client.configure({ ...address, expiresAtMs: deadline })).toMatchObject({
+                instanceId: original.instanceId, expiresAtMs: deadline, runtime: { pid: original.runtime.pid },
+            });
+            vi.advanceTimersByTime(60_000);
+            await f.daemon.restartService('main');
+            const restarted = await status(client, 'main', 'running');
+            pid = restarted.runtime.pid!;
+            expect(pid).not.toBe(original.runtime.pid);
+            vi.advanceTimersByTime(deadline - Date.now() - 1);
+            expect(f.daemon.status().services[0]).toMatchObject({ pid, managed: { expiresAtMs: deadline } });
+            vi.advanceTimersByTime(1);
+        } finally {
+            vi.useRealTimers();
+        }
+        await vi.waitFor(async () => expect(await client.list({})).toEqual([]), { timeout: 10_000 });
+        expect(() => process.kill(pid, 0)).toThrow();
+    });
+
+    it('does not revive a persistent endpoint that expired while the daemon was down', async () => {
+        const f = await fixture();
+        const client = await f.connect();
+        const expiresAtMs = Date.now() + 60_000;
+        await client.create({ ...defaults, source: processSource(), persistent: true, restart: 'always', expiresAtMs });
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAtMs);
+        try {
+            await expect(client.configure({ ...address, expiresAtMs: expiresAtMs + 1 })).rejects.toThrow(/expired/);
+            const restored = await f.restart();
+            expect(await restored.list({})).toEqual([]);
+            expect(JSON.parse(fs.readFileSync(path.join(f.home.stateDir, 'endpoints.json'), 'utf8'))).toEqual([]);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it.each([true, false])('shares console output and input, and survives detaching (rpc: %s)', async rpc => {
         const f = await fixture();
         const client = await f.connect();
@@ -444,11 +490,7 @@ describe('managed endpoint RPC', { timeout: 30_000 }, () => {
             serviceId: 'hub/managed-svc',
             persistent: true,
             restart: 'always',
-            source: {
-                kind: 'process',
-                rpc: false,
-                command: [process.execPath, '-e', 'console.log("managed-hello"); setInterval(() => {}, 1000);'],
-            },
+            source: processSource('console.log("managed-hello"); setInterval(() => {}, 1000);', { rpc: false }),
         });
         await status(client, 'managed-svc', 'running');
 

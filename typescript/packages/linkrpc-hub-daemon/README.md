@@ -44,6 +44,13 @@ endpoint with the same address, including a persistent or owned one, is stopped
 and removed first within the same serialized operation; its console reports a
 notice and completes.
 
+An optional `expiresAtMs` on the definition bounds its lifetime (Unix
+milliseconds). `configure` can change the deadline without restarting the
+endpoint. Expiry stops and removes even a persistent, restarting endpoint.
+The deadline is reported by `list`, `watch` and `watchStatus`. A timed
+process is never left running during a daemon handover. Timed ephemeral
+endpoints also end when replacing the Hub.
+
 The management interface embeds the
 [`linkrpc.console.v1`](../linkrpc-infra/README.md#process-consoles-linkrpcconsole)
 template as its `consoles` instance (wire methods `consoleInfo` and

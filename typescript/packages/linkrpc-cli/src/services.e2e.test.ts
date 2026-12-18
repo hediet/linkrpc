@@ -80,6 +80,19 @@ async function fixture(isolated = false) {
 }
 
 describe('hub services CLI', { timeout: 120_000 }, () => {
+    it('limits a detached service and changes its remaining lifetime without restarting', async () => {
+        const f = await fixture();
+        const before = Date.now();
+        const initial = JSON.parse(await f.ok(['services', 'run', '-x', '--detach', '--ttl', '1h', '--',
+            process.execPath, '-e', 'setInterval(() => {}, 1000)']));
+        expect(initial.expiresAtMs).toBeGreaterThanOrEqual(before + 3_600_000);
+        expect(initial.expiresAtMs).toBeLessThanOrEqual(Date.now() + 3_600_000);
+        const configured = JSON.parse(await f.ok(['services', 'configure', '--ttl', '250ms']));
+        expect(configured.runtime.pid).toBe(initial.runtime.pid);
+        await vi.waitFor(() => expect(() => process.kill(initial.runtime.pid, 0)).toThrow(), { timeout: 10_000 });
+        expect(JSON.parse(await f.ok(['services', 'list']))).toEqual([]);
+    });
+
     it('uses the always-existing root context when no folder context applies', async () => {
         const f = await fixture();
         const status = JSON.parse(await f.ok(['services', 'run', '-x', '--detach', '--id', 'scratch', '--', process.execPath, '-e', 'setInterval(() => {}, 1000)']));

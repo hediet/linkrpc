@@ -354,6 +354,7 @@ const HUB_ONLY_COMMANDS: readonly SubcommandDef[] = [
                 name: 'run', description: 'Run on the selected daemon.', positionals: [{ name: 'command', type: 'free' }],
                 options: [
                     { name: '--id', takesValue: true, valueType: 'free' },
+                    { name: '--ttl', takesValue: true, valueType: 'free' },
                     { name: '--persistent', takesValue: false },
                     { name: '--restart', takesValue: true, valueType: 'free' },
                     { name: '--detach', takesValue: false },
@@ -372,6 +373,7 @@ const HUB_ONLY_COMMANDS: readonly SubcommandDef[] = [
                 name: 'connect', description: 'Connect an existing endpoint.', positionals: [],
                 options: [
                     { name: '--id', takesValue: true, valueType: 'free' },
+                    { name: '--ttl', takesValue: true, valueType: 'free' },
                     { name: '--persistent', takesValue: false },
                     { name: '--restart', takesValue: true, valueType: 'free' },
                     { name: '--force', takesValue: false },
@@ -386,6 +388,7 @@ const HUB_ONLY_COMMANDS: readonly SubcommandDef[] = [
                     ...(name === 'logs' ? [{ name: '--follow', takesValue: false }] : []),
                     ...(name === 'attach' ? [{ name: '--read-only', takesValue: false }] : []),
                     ...(name === 'configure' ? [
+                        { name: '--ttl', takesValue: true, valueType: 'free' as const },
                         { name: '--persistent', takesValue: false },
                         { name: '--no-persistent', takesValue: false },
                         { name: '--restart', takesValue: true, valueType: 'free' as const },

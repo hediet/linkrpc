@@ -4,6 +4,7 @@ import { connectToHub } from '@hediet/linkrpc/node';
 import type { ConsoleServerMessage } from '@hediet/linkrpc-infra/console';
 import { managedEndpointsInterface, HubHome, readEndpointDiscovery, type EndpointStatus, type RunEvent } from '@hediet/linkrpc-hub-daemon/client';
 import type { ContextReference, ContextValues } from '../contexts';
+import { parseDuration } from '../duration';
 import { localTerminalSize, runConsoleSession, type DetachKeys } from './consoleSession';
 
 export type EndpointClient = InterfaceClient<typeof managedEndpointsInterface>;
@@ -120,6 +121,10 @@ export async function restartLocalDaemon(): Promise<void> {
     process.stderr.write('The bundled daemon is running and supports the required interfaces.\n');
 }
 
+function deadline(ttl: number | undefined): number | undefined {
+    return ttl === undefined ? undefined : Date.now() + ttl;
+}
+
 export function registerServices(program: Command, host: ServicesHost): void {
     const createEndpoint = async (id: string, action: (client: EndpointClient, context: ManagementContext) => Promise<void>) => {
         try { await host.use(true, action); }
@@ -139,7 +144,8 @@ export function registerServices(program: Command, host: ServicesHost): void {
         .description('Stop the local daemon via RPC and start the bundled daemon; does not change OS autostart.')
         .action(() => host.restart());
     const addressed = (command: Command) => command.option('--id <id>', 'endpoint name in this context', 'main');
-    const policy = (command: Command) => command.option('--persistent', 'retain definition across stop and daemon restart')
+    const timed = (command: Command) => command.option('--ttl <duration>', 'stop and remove after this long from now (e.g. 30s, 1h)', parseDuration);
+    const policy = (command: Command) => timed(command).option('--persistent', 'retain definition across stop and daemon restart')
         .addOption(new Option('--restart <policy>', 'restart process or reconnect after failure').choices(['never', 'on-failure', 'always']).default('never'))
         .option('--force', 'stop and replace an existing endpoint with the same ID, even one owned by another terminal');
     policy(addressed(services.command('run <command...>').description('Start a process on the daemon; arguments follow --.')))
@@ -151,7 +157,7 @@ export function registerServices(program: Command, host: ServicesHost): void {
         .option('--env <key=value...>', 'explicit child environment')
         .addOption(new Option('--readiness <mode>', 'wait for Hub connection or process spawn (default: connected, or spawned with --no-rpc)').choices(['connected', 'spawned']))
         .action(async (command: string[], options: {
-            id: string; persistent?: boolean; restart: 'never' | 'on-failure' | 'always'; force?: boolean;
+            id: string; persistent?: boolean; restart: 'never' | 'on-failure' | 'always'; force?: boolean; ttl?: number;
             detach?: boolean; foreground?: boolean; tty?: boolean; rpc: boolean; cwd?: string; env?: string[]; readiness?: 'connected' | 'spawned';
         }) => {
             if (!options.rpc && options.readiness === 'connected') throw new Error('--no-rpc cannot use --readiness connected; plain processes are ready on spawn.');
@@ -177,6 +183,7 @@ export function registerServices(program: Command, host: ServicesHost): void {
                     const result = await runConsoleSession<Exclude<RunEvent, ConsoleServerMessage>>(onMessage => client.run({
                         definition: {
                             namespace, id: options.id, persistent: options.persistent ?? false, restart: options.restart,
+                            expiresAtMs: deadline(options.ttl),
                             source: { kind: 'process', command, cwd, env, rpc: options.rpc, tty, readiness: options.readiness ?? (options.rpc ? 'connected' : 'spawned') },
                         },
                         owner: options.foreground === true,
@@ -208,13 +215,14 @@ export function registerServices(program: Command, host: ServicesHost): void {
         });
     policy(addressed(services.command('connect').description('Connect an existing LinkRPC endpoint; never owns its external process.')))
         .requiredOption('--target-endpoint <uri>', 'endpoint resolved on the daemon machine')
-        .action(async (options: { id: string; targetEndpoint: string; persistent?: boolean; restart: 'never' | 'on-failure' | 'always'; force?: boolean }) => {
+        .action(async (options: { id: string; targetEndpoint: string; persistent?: boolean; restart: 'never' | 'on-failure' | 'always'; force?: boolean; ttl?: number }) => {
             const namespace = host.namespace();
             await createEndpoint(options.id, async client => {
                 const info = await client.info({});
                 process.stderr.write(`Execution host: ${info.hostname}\nNamespace: ${namespace}\nEndpoint: ${options.id}\n`);
                 const status = await client.create({
                     namespace, id: options.id, persistent: options.persistent ?? false, restart: options.restart, replace: options.force === true,
+                    expiresAtMs: deadline(options.ttl),
                     source: { kind: 'connection', endpoint: options.targetEndpoint },
                 });
                 print(await waitUntilReady(client, status));
@@ -234,14 +242,15 @@ export function registerServices(program: Command, host: ServicesHost): void {
             });
         });
     }
-    addressed(services.command('configure'))
+    timed(addressed(services.command('configure')))
         .option('--persistent', 'retain this endpoint')
         .option('--no-persistent', 'remove it when stopped')
         .addOption(new Option('--restart <policy>').choices(['never', 'on-failure', 'always']))
-        .action(async (options: { id: string; persistent?: boolean; restart?: 'never' | 'on-failure' | 'always' }, command: Command) => {
+        .action(async (options: { id: string; persistent?: boolean; restart?: 'never' | 'on-failure' | 'always'; ttl?: number }, command: Command) => {
             const namespace = host.namespace();
             await host.use(false, async client => print(await client.configure({
                 namespace, id: options.id, restart: options.restart,
+                expiresAtMs: deadline(options.ttl),
                 persistent: command.getOptionValueSource('persistent') === 'cli' ? options.persistent : undefined,
             })));
         });

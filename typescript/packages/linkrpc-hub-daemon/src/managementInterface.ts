@@ -55,6 +55,7 @@ export const ServiceStatusSchema = z.object({
         namespace: z.string(),
         id: z.string(),
         persistent: z.boolean(),
+        expiresAtMs: z.number().optional(),
     }).optional(),
 });
 export type ServiceStatus = z.infer<typeof ServiceStatusSchema>;
