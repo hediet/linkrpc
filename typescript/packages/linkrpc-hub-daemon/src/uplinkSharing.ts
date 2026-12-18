@@ -1,196 +1,214 @@
-import { directoryInterface, ErrorCode, isRequest, isResponse, LinkRpcConnection, parseMethodName, type JsonRpcMessage, type RequestId } from '@hediet/linkrpc';
-import { createManagedSigningChannel, intersectServiceIdScopes, isServiceIdUnder } from '@hediet/linkrpc/hub/common';
-import { openHubChannel } from '@hediet/linkrpc/node';
+import {
+    ChannelConnector, type ChannelResult, directoryInterface, ErrorCode, type IRequestHandler, type JsonValue,
+    LinkRpcConnection, parseMethodName, RpcError, SigningSender, type SocketEndpoint, type WsEndpoint,
+} from '@hediet/linkrpc';
+import {
+    createAutoNegotiatingCapProvider, hubGrantedServiceIdInterface, hubServiceIdRegistryInterface,
+    intersectServiceIdScopes, isServiceIdUnder,
+} from '@hediet/linkrpc/hub/common';
+import { nodeInterface } from '@hediet/linkrpc/inspection';
+import { type HubChannel, openHubChannel } from '@hediet/linkrpc/node';
 import type { RunningHub } from '@hediet/linkrpc-hub';
-import { hubServiceIdLeaseInterface } from '@hediet/linkrpc-hub/hub/server';
 import { safeParse } from 'zod/v4/core';
 import type { ServiceStatus, SharingAction } from './managementInterface';
 
 const HOUR_MS = 60 * 60_000;
 
-/** One user-selected deadline across successive connections to the same Hub. */
+interface Sharing {
+    readonly controller: AbortController;
+    expiresAtMs: number;
+    state: 'connecting' | 'registering' | 'active';
+}
+
+/** The remote registration lives exactly as long as its own connection. */
 export class UplinkSharing {
-    private _expiresAtMs: number | undefined;
-    private _confirmedUntil: number | undefined;
+    private _sharing: Sharing | undefined;
     private _timer: ReturnType<typeof setTimeout> | undefined;
-    private _attempt: AbortController | undefined;
-    private _sendDeadline: (() => void) | undefined;
     private _error: string | undefined;
-    private readonly _directoryQueries = new Set<RequestId>();
 
     constructor(
         private readonly _hub: RunningHub,
         private readonly _prefix: string,
         private readonly _remote: string,
+        private readonly _endpoint: SocketEndpoint | WsEndpoint,
         private readonly _changed: () => void,
         private readonly _log: (text: string) => void,
     ) {}
 
     get status(): NonNullable<ServiceStatus['sharing']> {
+        const sharing = this._current();
         return {
             prefix: this._prefix,
-            state: this._expiresAtMs === undefined ? 'off' : this._confirmedUntil === this._expiresAtMs ? 'active' : 'pending',
-            expiresAtMs: this._expiresAtMs,
+            state: !sharing ? 'off' : sharing.state === 'active' ? 'active' : 'pending',
+            expiresAtMs: sharing?.expiresAtMs,
             error: this._error,
         };
     }
 
+    get connected(): boolean {
+        return this._sharing !== undefined && this._sharing.state !== 'connecting';
+    }
+
     set(action: SharingAction): void {
-        this._checkExpiry();
-        switch (action) {
-            case 'start':
-                if (this._expiresAtMs !== undefined) throw new Error('Sharing already requested');
-                this._error = undefined;
-                this._expiresAtMs = Date.now() + HOUR_MS;
-                this._scheduleExpiry();
-                this.connect();
-                break;
-            case 'extend':
-                if (this._expiresAtMs === undefined || this._confirmedUntil !== this._expiresAtMs || !this._sendDeadline) {
-                    throw new Error('Sharing is not active');
-                }
-                this._expiresAtMs += HOUR_MS;
-                this._scheduleExpiry();
-                this._sendDeadline();
-                break;
-            case 'stop':
+        const current = this._current();
+        if (action === 'stop') return this.stop();
+        if (action === 'extend') {
+            if (current?.state !== 'active') throw new Error('Sharing is not active');
+            current.expiresAtMs += HOUR_MS;
+        } else {
+            if (current) throw new Error('Sharing already requested');
+            this._error = undefined;
+            const sharing: Sharing = { controller: new AbortController(), expiresAtMs: Date.now() + HOUR_MS, state: 'connecting' };
+            this._sharing = sharing;
+            void this._run(sharing).catch(error => {
+                if (this._sharing !== sharing) return;
+                this._error = error instanceof Error ? error.message : String(error);
+                this._log(`Sharing failed: ${this._error}`);
                 this.stop();
-                return;
+            });
         }
+        this._scheduleExpiry();
         this._changed();
-    }
-
-    connect(): void {
-        this._checkExpiry();
-        if (this._expiresAtMs === undefined || this._attempt) return;
-        const attempt = new AbortController();
-        this._attempt = attempt;
-        void this._hold(attempt.signal).then(() => {
-            if (attempt.signal.aborted) return;
-            this._checkExpiry();
-            if (!attempt.signal.aborted) this._fail(new Error('The remote Hub ended sharing'));
-        }, error => {
-            if (!attempt.signal.aborted) this._fail(error);
-        });
-    }
-
-    disconnect(): void {
-        this._endAttempt();
-        this._directoryQueries.clear();
     }
 
     stop(): void {
         clearTimeout(this._timer);
-        this._expiresAtMs = undefined;
-        // A directory reply already in flight still needs scoping until the physical link closes.
-        this._endAttempt();
+        const sharing = this._sharing;
+        this._sharing = undefined;
+        sharing?.controller.abort();
         this._changed();
     }
 
-    private _endAttempt(): void {
-        this._attempt?.abort();
-        this._attempt = undefined;
-        this._confirmedUntil = undefined;
-        this._sendDeadline = undefined;
-    }
-
-    private _fail(error: unknown): void {
-        this._error = error instanceof Error ? error.message : String(error);
-        this._log(`Sharing failed: ${this._error}`);
-        this.stop();
-    }
-
-    private _checkExpiry(): void {
-        if (this._expiresAtMs !== undefined && Date.now() >= this._expiresAtMs) this.stop();
+    // Timers can run after queued network events when the machine wakes up.
+    private _current(): Sharing | undefined {
+        if (this._sharing && Date.now() >= this._sharing.expiresAtMs) this.stop();
+        return this._sharing;
     }
 
     private _scheduleExpiry(): void {
         clearTimeout(this._timer);
-        this._checkExpiry();
-        if (this._expiresAtMs !== undefined) {
-            this._timer = setTimeout(() => this._scheduleExpiry(), Math.min(this._expiresAtMs - Date.now(), 0x7fffffff));
+        const sharing = this._current();
+        if (sharing) {
+            this._timer = setTimeout(() => this._scheduleExpiry(), Math.min(sharing.expiresAtMs - Date.now(), 0x7fffffff));
         }
     }
 
-    private async _hold(signal: AbortSignal): Promise<void> {
-        // This identity is private to the daemon, not the identity provisioned to the peer.
-        // Its signed call leaves via the ordinary route, on the existing uplink.
+    private async _run(sharing: Sharing): Promise<void> {
+        const { signal } = sharing.controller;
+        const live = () => this._current() === sharing;
         const socket = await this._hub.openParticipantSocket({
-            provision: { managedIdentity: { slot: `uplink-sharing:${this._remote}` } },
+            provision: { managedIdentity: { slot: `uplink-sharing:${this._remote}:${this._prefix}` } },
         });
         try {
-            signal.throwIfAborted();
-            const channel = await openHubChannel({ endpoint: socket.path, token: socket.token });
-            const close = () => channel.close();
-            try {
-                signal.throwIfAborted();
-                signal.addEventListener('abort', close, { once: true });
-                const signed = await createManagedSigningChannel(channel, {
-                    autoNegotiateCaps: true,
-                    consumer: { name: 'LinkRPC Hub daemon', purpose: `Share ${this._prefix} with ${this._remote} temporarily` },
-                });
-                signal.throwIfAborted();
-                const connection = new LinkRpcConnection(signed.channel);
-                const sendDeadline = () => {
-                    this._checkExpiry();
-                    if (signal.aborted || this._expiresAtMs === undefined) return;
-                    void call.send({ expiresAtMs: this._expiresAtMs }).catch(error => {
-                        if (!signal.aborted) this._fail(error);
+            const connector = ChannelConnector.expBackoff(async () => {
+                if (!live()) throw signal.reason;
+                try {
+                    return await openHubChannel({
+                        endpoint: this._endpoint.kind === 'ws' ? this._endpoint.url : this._endpoint.path,
+                        token: this._endpoint.token ?? '',
+                        deferRequests: true,
                     });
-                };
-                const call = connection.service(this._remote).get(hubServiceIdLeaseInterface).hold(
-                    { requestedPrefix: this._prefix },
-                    { onMessage: ({ expiresAtMs }) => {
-                        if (signal.aborted) return;
-                        if (expiresAtMs === undefined) {
-                            this._sendDeadline = sendDeadline;
-                            sendDeadline();
-                        } else if (expiresAtMs === this._expiresAtMs) {
-                            this._confirmedUntil = expiresAtMs;
-                            this._changed();
-                        } else {
-                            this._fail(new Error('The remote Hub acknowledged a different sharing deadline'));
-                        }
-                    } },
-                );
-                await call;
-            } finally {
-                signal.removeEventListener('abort', close);
-                close();
-            }
+                } catch (error) {
+                    if (live()) this._log(`Sharing connection failed, retrying: ${error}`);
+                    throw error;
+                }
+            });
+            await connector.keepConnected(async ({ channel: remote }) => {
+                if (!live()) return;
+                sharing.state = 'registering';
+                this._changed();
+                const local = await openHubChannel({ endpoint: socket.path, token: socket.token });
+                remote.onClose(() => {
+                    local.close();
+                    sharing.state = 'connecting';
+                    this._changed();
+                });
+                local.onClose(() => remote.close());
+                const { hubServiceId } = await new LinkRpcConnection(remote.sender).get(hubGrantedServiceIdInterface).getHubServiceId({});
+                if (hubServiceId !== this._remote) throw new Error(`Expected Hub '${this._remote}', got '${hubServiceId}'`);
+                if (!live()) return;
+                remote.setRequestHandler(sharingHandler(local, this._prefix, live, this._log));
+                remote.resumeRequests([`${nodeInterface.info.id}::getNodeId`]);
+                await this._register(local, remote, live);
+                if (!live()) return;
+                sharing.state = 'active';
+                remote.resumeRequests();
+                this._changed();
+            }, { signal }).done;
         } finally {
             socket.dispose();
         }
     }
 
-    /** Keep peer referrals out of both the connection root and addressed directory pages. */
-    observeIncoming(message: JsonRpcMessage): void {
-        this._checkExpiry();
-        if (!this._sendDeadline || !isRequest(message)) return;
-        const method = parseMethodName(message.method);
-        if (method && method.kind !== 'bare' && method.interfaceId === directoryInterface.info.id && method.member === 'list') {
-            this._directoryQueries.add(message.id);
-        }
+    private async _register(local: HubChannel, remote: HubChannel, live: () => boolean): Promise<void> {
+        // Negotiate locally, but send the signed claim directly on the export link.
+        // Routing it through the local Hub would register the permanent import link.
+        const { principal, channel } = await SigningSender.fromChannelWithManagedPrincipal(local);
+        const negotiate = createAutoNegotiatingCapProvider({
+            sender: channel.sender, principal,
+            consumer: { name: 'LinkRPC Hub daemon', purpose: `Share ${this._prefix} with ${this._remote} temporarily` },
+        });
+        const sender = new SigningSender(remote.sender, {
+            principal,
+            capProvider: async request => {
+                const grant = await negotiate(request);
+                if (!live() || !grant.capabilities?.length) throw new Error('Sharing permission was not granted');
+                return grant;
+            },
+        });
+        await new LinkRpcConnection(sender).service(this._remote).get(hubServiceIdRegistryInterface)
+            .registerServiceId({ requestedPrefix: this._prefix });
     }
+}
 
-    outgoing(message: JsonRpcMessage): JsonRpcMessage {
-        if (!isResponse(message) || message.id === null || !this._directoryQueries.delete(message.id) || !('result' in message)) return message;
-        this._checkExpiry();
-        if (!this._sendDeadline) {
-            return { jsonrpc: '2.0', id: message.id, error: { code: ErrorCode.peerDisconnected, message: 'Service sharing ended' } };
+/** Relay the caller's original envelope, never the daemon's identity or its root services. */
+function sharingHandler(local: HubChannel, prefix: string, live: () => boolean, log: (text: string) => void): IRequestHandler {
+    const sharedTarget = (method: string) => {
+        const target = parseMethodName(method);
+        if (target?.kind === 'full' && isServiceIdUnder(target.serviceId, prefix)) return target;
+        if (target?.kind === 'interface' && (target.interfaceId === directoryInterface.info.id || target.interfaceId === nodeInterface.info.id)) {
+            return target;
         }
-        const page = safeParse(directoryInterface.members.list.resultSchema, message.result);
-        if (!page.success) {
-            return { jsonrpc: '2.0', id: message.id, error: { code: ErrorCode.internalError, message: 'Invalid directory response' } };
-        }
-        const items = page.data.items
-            .filter(item => item.serviceId === '' || isServiceIdUnder(item.serviceId, this._prefix))
-            .map(item => item.interfaceId !== directoryInterface.info.id ? item : {
-                ...item,
-                reachableServiceIds: intersectServiceIdScopes(
-                    item.reachableServiceIds ?? [{ prefix: item.serviceId }], [{ prefix: this._prefix }],
-                ),
+        return undefined;
+    };
+    return {
+        handleNotification: call => {
+            if (live() && sharedTarget(call.method)) {
+                void local.sender.sendNotification(call.method, call.params).catch(error => log(`Sharing notification failed: ${error}`));
+            }
+        },
+        handleRequest: async call => {
+            const target = sharedTarget(call.method);
+            if (!live() || !target) {
+                return { error: { code: ErrorCode.methodNotFound, message: 'Outside the shared namespace' } };
+            }
+            const forwarded = local.sender.sendRequestWithStream(call.method, call.params, {
+                onStreamMessage: message => { if (live()) void call.stream.send(message); },
             });
-        return { ...message, result: { ...page.data, items } };
-    }
+            call.stream.onMessage(message => { if (live()) void forwarded.send(message); });
+            call.signal.addEventListener('abort', () => void forwarded.cancel(call.signal.reason?.message), { once: true });
+            try {
+                const result = await forwarded.result;
+                if (!live()) return { error: { code: ErrorCode.peerDisconnected, message: 'Sharing ended' } };
+                return target.interfaceId === directoryInterface.info.id && target.member === 'list'
+                    ? scopedDirectory(result, prefix) : { result };
+            } catch (error) {
+                if (!(error instanceof RpcError)) throw error;
+                return { error: { code: error.code, message: error.message, data: error.data } };
+            }
+        },
+    };
+}
+
+function scopedDirectory(result: JsonValue, prefix: string): ChannelResult {
+    const page = safeParse(directoryInterface.members.list.resultSchema, result);
+    if (!page.success) return { error: { code: ErrorCode.internalError, message: 'Invalid directory response' } };
+    const items = page.data.items.filter(item => isServiceIdUnder(item.serviceId, prefix)).map(item =>
+        item.interfaceId !== directoryInterface.info.id ? item : {
+            ...item,
+            reachableServiceIds: intersectServiceIdScopes(
+                item.reachableServiceIds ?? [{ prefix: item.serviceId }], [{ prefix }],
+            ),
+        });
+    return { result: { ...page.data, items } };
 }

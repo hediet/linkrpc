@@ -1,34 +1,15 @@
 import {
     type ChannelTransport,
-    defineInterface,
     ErrorCode,
     type LinkRpcConnection,
     type IMessageTransport,
     isRequest,
-    requestType,
     type RequestId,
     RpcError,
 } from '@hediet/linkrpc';
 import { hubServiceIdRegistryInterface } from '@hediet/linkrpc/hub/common';
-import { int, object, optional, string } from 'zod/mini';
 import { validatePrefix } from './routing/forwardingTable';
-import type { Hub, PrefixLease } from './routing/routingHub';
-
-/** Separate from permanent registration so neither its hash nor its grants change. */
-export const hubServiceIdLeaseInterface = defineInterface(
-    {
-        id: 'hubServiceIdLease',
-        description: 'Hold a service prefix on the calling link until cancellation, disconnect or expiry.',
-    },
-    {
-        hold: requestType(object({ requestedPrefix: string() }), object({})).withStream({
-            client: object({ expiresAtMs: int() }),
-            // The first, empty message invites the deadline after authorization.
-            // Subsequent messages acknowledge the actual installed deadline.
-            server: object({ expiresAtMs: optional(int()) }),
-        }),
-    },
-);
+import type { Hub } from './routing/routingHub';
 
 /**
  * Out-of-band, per-call context produced by {@link withRequestIdContext}. A
@@ -116,17 +97,25 @@ export function registerHubServiceIdRegistry(
 ): void {
     const { hub, hubServiceId } = options;
 
-    const sourceForClaim = (prefix: string, ctx: RegisterCallContext): IMessageTransport => {
-        const error = validatePrefix(prefix);
-        if (error) throw new RpcError(error, ErrorCode.invalidParams);
-        const origin = ctx.requestId !== undefined ? hub.getSourceTransport(ctx.requestId) : undefined;
-        if (!origin) throw new RpcError('no source link for claim', ErrorCode.invalidRequest);
-        return origin;
-    };
-
     connection.register(hubServiceIdRegistryInterface, {
         registerServiceId: async ({ requestedPrefix }, ctx) => {
-            const origin = sourceForClaim(requestedPrefix, ctx);
+            const prefixError = validatePrefix(requestedPrefix);
+            if (prefixError) {
+                throw new RpcError(prefixError, ErrorCode.invalidParams);
+            }
+
+            // Resolve the link this forwarded request originally arrived on. The
+            // pending entry lives until the response flows, so it is still
+            // available while this handler runs.
+            const origin = ctx.requestId !== undefined
+                ? hub.getSourceTransport(ctx.requestId)
+                : undefined;
+            if (origin === undefined) {
+                // No pending entry — the request was not forwarded through the
+                // hub (or already answered). Nothing to bind a claim to.
+                throw new RpcError('no source link for claim', ErrorCode.invalidRequest);
+            }
+
             try {
                 hub.claimPrefix(origin, requestedPrefix);
             } catch (e) {
@@ -138,42 +127,6 @@ export function registerHubServiceIdRegistry(
             }
 
             return {};
-        },
-    }, { serviceId: hubServiceId });
-
-    connection.register(hubServiceIdLeaseInterface, {
-        hold: async ({ requestedPrefix }, ctx, stream) => {
-            const origin = sourceForClaim(requestedPrefix, ctx);
-            stream.signal.throwIfAborted();
-            let lease: PrefixLease | undefined;
-            let timeout: ReturnType<typeof setTimeout> | undefined;
-            try {
-                await new Promise<void>((resolve, reject) => {
-                    timeout = setTimeout(() => reject(new RpcError('Missing lease deadline', ErrorCode.requestTimeout)), 10_000);
-                    stream.signal.addEventListener('abort', () => resolve(), { once: true });
-                    stream.onMessage(({ expiresAtMs }) => {
-                        if (stream.signal.aborted) return;
-                        try {
-                            if (lease) {
-                                lease.extend(expiresAtMs);
-                            } else {
-                                clearTimeout(timeout);
-                                lease = hub.leasePrefix(origin, requestedPrefix, expiresAtMs);
-                                void lease.closed.then(resolve);
-                            }
-                        } catch (error) {
-                            reject(new RpcError(error instanceof Error ? error.message : String(error), ErrorCode.invalidRequest));
-                            return;
-                        }
-                        void stream.send({ expiresAtMs }).catch(reject);
-                    });
-                    void stream.send({}).catch(reject);
-                });
-                return {};
-            } finally {
-                clearTimeout(timeout);
-                lease?.dispose();
-            }
         },
     }, { serviceId: hubServiceId });
 }

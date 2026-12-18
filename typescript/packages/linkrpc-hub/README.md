@@ -14,17 +14,6 @@ node packages/linkrpc-hub/dist/cli.js --port 7878 --token <shared-secret>
 When `--token` and `--tokens-file` are both omitted, a one-shot token is
 minted and printed at startup.
 
-## Temporary return routes
-
-`hubServiceIdLease::hold` is a streaming request on the destination Hub.
-On a protected Hub, authorize only this member and the exact `requestedPrefix`.
-The first empty server message signals readiness. Send an absolute `expiresAtMs`
-to claim the prefix on the requesting link, or a later deadline to extend it.
-The server acknowledges each installed deadline. Cancellation, disconnection
-and expiry withdraw the route and cancel calls using it, not other traffic on
-the link. This is separate from permanent registration and grants no service
-invocation rights.
-
 ## Hosting a Node participant
 
 `hostParticipant` composes the Node `startEndpoint` API with service registration

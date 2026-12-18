@@ -55,22 +55,23 @@ export class ConnectionSupervisor {
         this._endpoint = endpoint;
         this._service = service;
         if (local && endpoint.kind !== 'cmd-stdio' && service.serviceId !== local.prefix) {
-            this._sharing = new UplinkSharing(local.hub, local.prefix, service.serviceId, _changed, line => this._logDaemon(line));
+            this._sharing = new UplinkSharing(local.hub, local.prefix, service.serviceId, endpoint, _changed, line => this._logDaemon(line));
         }
     }
 
     get service(): ManagedService { return this._service; }
     status(): ServiceStatus {
+        const sharing = this._sharing?.status;
         return {
             name: this.name, description: this._service.description, serviceId: this._service.serviceId,
             enabled: this._service.enabled, state: this._state, since: this._since,
-            connections: this._state === 'running' ? 1 : 0, restarts: this._restarts, error: this._error,
-            sharing: this._sharing?.status,
+            connections: (this._state === 'running' ? 1 : 0) + (this._sharing?.connected ? 1 : 0),
+            restarts: this._restarts, error: this._error, sharing,
         };
     }
     setSharing(action: SharingAction): void {
         if (!this._sharing) throw new Error('Sharing requires a configured Hub connection with signature and capability checks');
-        if (action !== 'stop' && this._state !== 'running') throw new Error(`'${this.name}' is not connected`);
+        if (action === 'start' && this._state !== 'running') throw new Error(`'${this.name}' is not connected`);
         this._sharing.set(action);
     }
     logs(limit?: number): LogLine[] {
@@ -120,13 +121,9 @@ export class ConnectionSupervisor {
             const registration = LinkRpcConnection.fromTransport(local.transport);
             await registration.get(hubGrantedServiceIdInterface).register({ serviceId: this._service.serviceId });
             if (generation !== this._generation) return;
-            local.transport.setListener(message => target.transport.send(this._sharing?.outgoing(message) ?? message));
-            target.transport.setListener(message => {
-                this._sharing?.observeIncoming(message);
-                return local.transport.send(message);
-            });
+            local.transport.setListener(message => target.transport.send(message));
+            target.transport.setListener(message => local.transport.send(message));
             this._setState('running');
-            this._sharing?.connect();
             void Promise.race([local.closed, target.closed]).then(() => {
                 if (generation === this._generation) this._failed(generation, new Error('Endpoint disconnected'));
             });
@@ -151,7 +148,6 @@ export class ConnectionSupervisor {
         }
     }
     private _cleanup(): void {
-        this._sharing?.disconnect();
         this._target?.dispose(); this._target = undefined;
         this._local?.dispose(); this._local = undefined;
         this._socket?.dispose(); this._socket = undefined;

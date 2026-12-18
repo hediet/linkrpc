@@ -76,7 +76,7 @@ describe("LinkRpcMcpServer e2e (con.explore against a gated hub)", () => {
     const firstResponse = await client.callTool({
       name: "runLinkRpcScript",
       arguments: {
-        code: `async ({ con }) => con.explore({ kind: "browse", requestPermission: true, limit: 3 })`,
+        code: `async ({ con }) => con.explore({ kind: "browse", requestPermission: true, limit: 2 })`,
       },
     });
     expect(llmResult(firstResponse)).toMatchInlineSnapshot(`
@@ -100,16 +100,10 @@ describe("LinkRpcMcpServer e2e (con.explore against a gated hub)", () => {
                     "interfaceId": "hubGrantedServiceId",
                     "serviceId": "",
                   },
-                  {
-                    "documentId": "linkrpc://hello/greeter@6a089c5e05cb0b9c.ts",
-                    "interfaceHash": "6a089c5e05cb0b9c",
-                    "interfaceId": "greeter",
-                    "serviceId": "hello",
-                  },
                 ],
                 "kind": "browse",
-                "nextCursor": "3",
-                "total": 5,
+                "nextCursor": "2",
+                "total": 4,
               },
               "status": "completed",
             },
@@ -122,7 +116,7 @@ describe("LinkRpcMcpServer e2e (con.explore against a gated hub)", () => {
     const secondResponse = await client.callTool({
       name: "runLinkRpcScript",
       arguments: {
-        code: `async ({ con }) => con.explore({ kind: "browse", requestPermission: true, limit: 3, cursor: "3" })`,
+        code: `async ({ con }) => con.explore({ kind: "browse", requestPermission: true, limit: 2, cursor: "2" })`,
       },
     });
     expect(llmResult(secondResponse)).toMatchInlineSnapshot(`
@@ -135,10 +129,10 @@ describe("LinkRpcMcpServer e2e (con.explore against a gated hub)", () => {
               "result": {
                 "entries": [
                   {
-                    "documentId": "linkrpc://hub/hubServiceIdLease@2ef06807303760fc.ts",
-                    "interfaceHash": "2ef06807303760fc",
-                    "interfaceId": "hubServiceIdLease",
-                    "serviceId": "hub",
+                    "documentId": "linkrpc://hello/greeter@6a089c5e05cb0b9c.ts",
+                    "interfaceHash": "6a089c5e05cb0b9c",
+                    "interfaceId": "greeter",
+                    "serviceId": "hello",
                   },
                   {
                     "documentId": "linkrpc://hub/hubServiceIdRegistry@3089bc85428190dd.ts",
@@ -148,7 +142,7 @@ describe("LinkRpcMcpServer e2e (con.explore against a gated hub)", () => {
                   },
                 ],
                 "kind": "browse",
-                "total": 5,
+                "total": 4,
               },
               "status": "completed",
             },

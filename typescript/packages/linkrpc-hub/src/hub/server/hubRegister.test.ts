@@ -191,31 +191,6 @@ function makeGatedHarness(admin: Identity): { hub: Hub; client: TestClient; } {
 }
 
 describe('register front door (gate-authorized, side-effect handler)', () => {
-    it('does not let a permanent registration grant or an unrelated leased prefix authorize a lease', async () => {
-        const admin = await makeIdentity();
-        const worker = await makeIdentity();
-        const { hub, client } = makeGatedHarness(admin);
-        const method = 'hub::hubServiceIdLease::hold';
-        const cap = await issueCap({
-            issuer: admin,
-            audience: worker.principal,
-            permissions: [...registerAnyPermission(), {
-                target: {
-                    serviceId: { exact: 'hub' },
-                    interfaceId: { exact: 'hubServiceIdLease' },
-                    members: [{ exact: 'hold' }],
-                },
-                params: { requestedPrefix: { exact: 'team/one' } },
-                canInvoke: true,
-            }],
-        });
-        const params = await signParams({
-            method, params: { requestedPrefix: 'team/two' }, signingIdentity: worker.signer, capabilities: [cap],
-        });
-        await expect(client.sendRequest(method, params)).resolves.toMatchObject({ error: { code: ErrorCode.permissionRequired } });
-        expect(hub.claimedPrefixes()).not.toContain('team/two');
-    });
-
     it('admits an admin presenting a self-issued cap and claims its prefix', async () => {
         const admin = await makeIdentity();
         const { hub, client } = makeGatedHarness(admin);

@@ -198,19 +198,23 @@ requiring signatures and capabilities, Studio can publish this Hub's
 `hubServiceId` and its descendants for one hour. Sharing is off by default.
 The private management method `setUplinkSharing` takes the connection `name`
 and `action` (`start`, `extend` by one hour, or `stop`). It is not served on
-the routed daemon service. `watchStatus` reports pending approval, the
-confirmed expiry, or a sharing error separately from connection health.
+the routed daemon service. `watchStatus` reports pending approval or reconnect,
+the deadline, and sharing errors separately from connection health.
 
-The daemon requests permission for `<remoteHub>::hubServiceIdLease::hold`
-with `requestedPrefix` restricted to the local Hub ID. An approver trusted by
-both Hubs must approve the claim. Remote callers still need their own grants.
-The remote Hub must support leases; there is no fallback to permanent
-registration. Nested Hubs can reach the published namespace via a default
-route to that Hub.
+The daemon opens a second connection to the same endpoint. It requests local
+approval for `<remoteHub>::hubServiceIdRegistry::registerServiceId` with
+`requestedPrefix` restricted to the local Hub ID, then sends the signed claim
+on that second connection. The remote Hub must trust the approver. The second
+connection imports no routes. It publishes only the local subtree and relays
+the original caller's signed requests; callers still need their own grants.
+Nested Hubs can reach the subtree via their default route to the remote Hub.
 
-Closing Studio leaves the deadline in force. Both Hubs enforce it. Automatic
-reconnects use the original deadline and may need fresh approval. Stopping or
-restarting the connection or daemon clears sharing; the config is never edited.
+Closing Studio leaves sharing running. Stop or expiry closes just the second
+connection, withdrawing its route and ending calls on it. The daemon checks
+the deadline locally, including on wake and reconnect. A disconnected Hub may
+show a stale route until it detects the disconnect. Automatic reconnects may
+need fresh approval and never reset the clock. Disabling or restarting the
+configured service or daemon clears sharing; the config is never edited.
 
 ### Application endpoint
 
