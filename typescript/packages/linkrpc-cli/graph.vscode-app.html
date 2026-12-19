@@ -1,0 +1,1508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="vscode-app-id" content="hediet.linkrpc-graph" />
+    <meta name="vscode-app-permissions" content="internet" />
+    <title>LinkRPC Graph Explorer</title>
+    <style>
+        html, body, #root { height: 100%; margin: 0; }
+        .graph {
+            --edge: var(--vscode-panel-border, var(--vscode-editorWidget-border));
+            --muted: var(--vscode-descriptionForeground);
+            --accent: var(--vscode-textLink-foreground);
+            font: var(--vscode-font-weight, normal) var(--vscode-font-size, 13px)/1.5 var(--vscode-font-family, system-ui);
+            color: var(--vscode-foreground);
+            background: var(--vscode-editor-background);
+            height: 100%;
+            container-type: inline-size;
+            display: flex;
+            flex-direction: column;
+        }
+        .graph * { box-sizing: border-box; }
+        .graph :is(h1, h2, h3, p, pre, dl, dd) { margin: 0; }
+        .graph h1 { font-size: 1.08em; font-weight: 600; }
+        .graph h2 { font-size: 1.45em; font-weight: 550; line-height: 1.3; overflow-wrap: anywhere; }
+        .graph h3 { color: var(--muted); font-size: .85em; text-transform: uppercase; letter-spacing: .08em; margin: 1.6em 0 .65em; }
+        .graph :is(code, pre) { font: .96em/1.55 var(--vscode-editor-font-family, monospace); overflow-wrap: anywhere; white-space: pre-wrap; }
+        .graph small { color: var(--muted); font-size: .92em; }
+        .graph a { color: var(--accent); }
+        .graph :is(button, input, select) { font: inherit; color: inherit; border-radius: .25em; padding: .34em .7em; min-width: 0; }
+        .graph button { cursor: pointer; background: transparent; border: 1px solid var(--edge); }
+        .graph button:disabled { opacity: .55; cursor: default; }
+        .graph button:not(:disabled):hover { background: var(--vscode-list-hoverBackground); color: var(--vscode-list-hoverForeground, var(--vscode-foreground)); }
+        .graph button.primary { color: var(--vscode-button-foreground); background: var(--vscode-button-background); border-color: transparent; }
+        .graph button.primary:not(:disabled):hover { background: var(--vscode-button-hoverBackground); color: var(--vscode-button-foreground); }
+        .graph input { border: 1px solid var(--vscode-input-border, var(--edge)); color: var(--vscode-input-foreground); background: var(--vscode-input-background); width: 100%; }
+        .graph select { color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border: 1px solid var(--vscode-dropdown-border, var(--edge)); }
+        .graph :is(input, select, button, a, .row):focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+        .graph .line { display: flex; align-items: center; gap: .65em; }
+        .graph .grow { min-width: 0; flex: 1; }
+        .graph .clip { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .graph .problem { color: var(--vscode-errorForeground); overflow-wrap: anywhere; }
+        .graph .notice { color: var(--vscode-editorWarning-foreground); overflow-wrap: anywhere; }
+        .graph header { padding: .7em 1.1em; border-bottom: 1px solid var(--edge); }
+        .graph header svg { color: var(--accent); flex: none; }
+        .graph .connected::before { content: ""; display: inline-block; width: .54em; height: .54em; margin-right: .45em;
+            vertical-align: .08em; background: var(--vscode-charts-green, var(--accent)); border-radius: 50%; }
+        .graph footer { border-top: 1px solid var(--edge); padding: .45em 1.25em; font-size: .92em; color: var(--muted); }
+        .graph .split { display: grid; grid-template-columns: clamp(21em, 40%, 40em) minmax(0, 1fr); flex: 1; min-height: 0; }
+        .graph .outline { min-width: 0; min-height: 0; border-right: 1px solid var(--edge); display: flex; flex-direction: column;
+            color: var(--vscode-sideBar-foreground, var(--vscode-foreground)); background: var(--vscode-sideBar-background, var(--vscode-editor-background)); }
+        .graph .search { padding: .65em .85em; }
+        .graph .search button { flex: none; white-space: nowrap; }
+        .graph .tree { overflow: auto; padding: 0 0 1em; }
+        .graph .row { display: flex; align-items: center; padding: 0 .75em 0 .55em; height: 1.9em; cursor: pointer; }
+        .graph .row:hover { background: var(--vscode-list-hoverBackground); color: var(--vscode-list-hoverForeground, var(--vscode-foreground)); }
+        .graph .row.selected { background: var(--vscode-list-inactiveSelectionBackground); color: var(--vscode-list-inactiveSelectionForeground, var(--vscode-foreground));
+            box-shadow: inset 2px 0 var(--vscode-focusBorder); }
+        .graph .row.selected:focus-within, .graph .message-list button[aria-pressed="true"] {
+            color: var(--vscode-list-activeSelectionForeground); background: var(--vscode-list-activeSelectionBackground); }
+        .graph .row.selected:focus-within :is(small, .item-icon), .graph .message-list button[aria-pressed="true"] :is(small, span) { color: inherit; }
+        .graph .row .indent { flex: none; height: 100%; max-width: max(0px, 100% - 16em); font-size: .84em; opacity: .5;
+            background: linear-gradient(to right, var(--vscode-tree-indentGuidesStroke, var(--edge)) 1px, transparent 1px) .65em 0 / 1em 100%; }
+        .graph .row .twist { width: 1.35em; height: 100%; padding: 0; flex: none; border: 0; display: grid; place-content: center; }
+        .graph .item-icon { color: var(--muted); flex: none; margin: 0 .4em 0 .15em; }
+        .graph .row[aria-expanded] .item-icon { color: var(--vscode-symbolIcon-folderForeground, var(--accent)); }
+        .graph .row .key { max-width: 62%; }
+        .graph .row small { flex: 1 1 0; min-width: 4em; margin-left: .55em; }
+        .graph .row.more { height: auto; min-height: 2.25em; cursor: default; }
+        .graph .row.more button { padding: .2em .4em; color: var(--accent); border: 0; }
+        .graph .row.more:focus-within button { color: inherit; }
+        .graph .node-id { flex: none; font-size: .83em; font-variant-numeric: tabular-nums; border-radius: .3em;
+            padding: 0 .35em; margin-left: .35em; color: var(--muted); }
+        .graph .node-id.shared { color: var(--vscode-badge-foreground); background: var(--vscode-badge-background); }
+        .graph .node-id.match { outline: 1px solid var(--vscode-focusBorder); }
+        .graph .chevron { transition: transform .1s; flex: none; }
+        .graph [aria-expanded="true"] > .chevron { transform: rotate(90deg); }
+        .graph .tag { display: inline-block; font-size: .78em; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+            padding: .07em .48em; border-radius: .35em; color: var(--vscode-symbolIcon-constantForeground, var(--muted));
+            background: color-mix(in srgb, currentColor 9%, transparent); }
+        .graph .live { color: var(--accent); }
+        .graph .updates { color: var(--accent); font-size: .93em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .graph .inspector { min-width: 0; overflow: auto; padding: 1.4em 1.6em; }
+        .graph .inspector > .line { flex-wrap: wrap; }
+        .graph .crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: .25em; margin: 0 0 .85em -.25em; font-size: .95em; color: var(--muted); }
+        .graph .crumbs button { border: 0; padding: .1em .3em; color: var(--accent); max-width: min(14em, 100%); }
+        .graph .crumbs span { max-width: 100%; }
+        .graph .location { display: block; margin: .65em 0; user-select: all; }
+        .graph .address { color: var(--muted); flex-wrap: wrap; row-gap: .3em; margin-bottom: 1em; }
+        .graph .address code { font-size: .87em; }
+        .graph .aliases { margin-bottom: 1em; overflow-wrap: anywhere; }
+        .graph .aliases button { padding: .1em .35em; color: var(--accent); text-align: left; border: 0; }
+        .graph .parameters { display: grid; gap: .5em; padding: .7em; margin-bottom: 1em;
+            border: 1px solid var(--edge); border-radius: .3em; min-width: 0; }
+        .graph .parameters label { display: grid; gap: .2em; min-width: 0; overflow-wrap: anywhere; }
+        .graph .parameters input { font-family: var(--vscode-editor-font-family, monospace); }
+        .graph .inspector > p { margin-top: 1.25em; }
+        .graph .inspector .caption { margin-top: .22em; color: var(--muted); overflow-wrap: anywhere; }
+        .graph .field { display: grid; grid-template-columns: minmax(0, min(30%, 13em)) minmax(0, 1fr); gap: .75em;
+            align-items: baseline; padding: .58em 0; border-top: 1px solid var(--edge); overflow-wrap: anywhere; }
+        .graph .field dt { color: var(--muted); font-size: .95em; }
+        .graph .field dd > pre { font: inherit; }
+        .graph .field .follow { padding: .15em .35em; margin: -.15em 0 -.15em -.35em; width: 100%; gap: .35em;
+            border: 0; color: var(--accent); text-align: left; overflow-wrap: anywhere; }
+        .graph .delta { color: inherit; background: color-mix(in srgb, var(--vscode-textLink-foreground) 17%, transparent); }
+        .graph .message-toggle { padding: .15em .6em; color: var(--accent); font-variant-numeric: tabular-nums; }
+        .graph .messages { display: flex; flex-direction: column; flex: 0 1 42%; max-height: 29em;
+            min-height: 0; overflow: auto; border-top: 1px solid var(--edge); font-variant-numeric: tabular-nums; }
+        .graph .message-tools { flex-wrap: wrap; padding: .55em 1em .25em; }
+        .graph .message-tools button { padding: .15em .55em; }
+        .graph .messages > small { padding: 0 1.1em .55em; }
+        .graph .message-panes { border-top: 1px solid var(--edge); display: grid; grid-template-columns: 1fr 1fr;
+            grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 6em; }
+        .graph .message-panes > * { min-width: 0; overflow: auto; }
+        .graph .message-list { border-right: 1px solid var(--edge); overflow-anchor: none; }
+        .graph .message-list button { border: 0; border-radius: 0; width: 100%; padding: .25em .85em; text-align: left; }
+        .graph .message-list span:first-child { min-width: 3.25em; }
+        .graph .message-list span:nth-child(2) { width: 2em; }
+        .graph .incoming { color: var(--accent); }
+        .graph .payload { padding: .55em 1em; }
+        .graph .payload code { display: block; margin-top: .2em; color: var(--accent); }
+        .graph .payload pre { margin-top: .55em; }
+        @media (prefers-reduced-motion: no-preference) {
+            .graph .delta { animation: graph-change 1.2s ease-out forwards; }
+            @keyframes graph-change { to { background: transparent; } }
+        }
+        .graph .message { margin: auto; padding: 2em; width: min(100%, 38em); display: grid; gap: 1em; overflow: auto; }
+        .graph .message > code { display: block; }
+        .graph .empty { padding: 1em; color: var(--muted); }
+        @container (max-width: 43em) {
+            .graph .split { grid-template-columns: minmax(0, 1fr); grid-template-rows: 40% minmax(0, 1fr); }
+            .graph .outline { border-right: 0; border-bottom: 1px solid var(--edge); }
+            .graph .inspector { padding: 1em; }
+            .graph:has(.messages) .split { display: none; }
+            .graph .messages { flex: 1; max-height: none; }
+            .graph .message-panes { grid-template-columns: minmax(0, 1fr); grid-template-rows: 45% minmax(0, 1fr); }
+            .graph .message-list { border-right: 0; border-bottom: 1px solid var(--edge); }
+            .graph .wide { display: none; }
+            .graph header, .graph .search { padding: .7em; }
+            .graph footer { padding: .4em .7em; }
+        }
+    </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/typescript" lang="tsx">
+    import * as React from "https://esm.sh/react@18.3.1?target=es2022";
+    import { createRoot } from "https://esm.sh/react-dom@18.3.1/client?target=es2022&deps=react@18.3.1";
+    import { z } from "https://esm.sh/zod@4.4.3?target=es2022";
+    import { HubRpcConnection, JsonRpcChannel } from "https://esm.sh/@vscode/hubrpc@0.0.2-54?target=es2022";
+    import type { Channel } from "https://esm.sh/@vscode/hubrpc@0.0.2-54?target=es2022";
+    import { createManagedSigningChannel, isValidServiceId } from "https://esm.sh/@vscode/hubrpc@0.0.2-54/hub/common?target=es2022";
+    import { derived, observableFromEvent, observableValue, transaction } from "https://esm.sh/@vscode/observables@0.1.1-0?target=es2022";
+    import type { IObservable } from "https://esm.sh/@vscode/observables@0.1.1-0?target=es2022";
+    import { prop, view, ViewModel, viewWithModel } from "https://esm.sh/@vscode/observables-react@0.1.1-0?target=es2022&deps=react@18.3.1,react-dom@18.3.1,@vscode/observables@0.1.1-0";
+    import type { PropsOut } from "https://esm.sh/@vscode/observables-react@0.1.1-0?target=es2022&deps=react@18.3.1,react-dom@18.3.1,@vscode/observables@0.1.1-0";
+    import type { GraphCollectionState, GraphState, GraphSyncMessage } from "./dist/graph-web.js";
+
+    // The standalone adapter executes this module from a blob, not the document URL.
+    const { graphAddressKey: keyOf, readGraphPage, openGraph, openHubGraph }: typeof import("./dist/graph-web.js") =
+        globalThis.VSCODE_APP_ENV === "prod" ? await import("./dist/graph-web.js")
+            : await import(new URL("./dist/graph-web.js", document.baseURI).href);
+
+    const queryParams = z.record(z.string(), z.json());
+    const address = z.object({
+        mode: z.enum(["live", "fixed"]), id: z.string().min(1).max(1024), kind: z.string().max(256).optional(),
+        params: queryParams.optional(),
+    }).superRefine((ref, ctx) => {
+        if (ref.params === undefined) return;
+        try { keyOf(ref); }
+        catch (error) { ctx.addIssue({ code: "custom", message: reason(error) }); }
+    });
+    type Address = z.infer<typeof address>;
+    const root: Address = { mode: "live", id: "root" };
+    const label = (ref: Address) => `${ref.mode}:${ref.kind === undefined ? "" : ref.kind + ":"}${ref.id}`
+        + (ref.params === undefined ? "" : ` ${JSON.stringify(ref.params)}`);
+    const link = z.object({ at: z.array(z.string()), to: address });
+    const snapshot = z.object({ data: z.json(), links: z.array(link), pageKeys: z.array(z.string()).optional() }).refine(value => {
+        const positions = new Set<string>();
+        return value.links.every(({ at }) => {
+            const key = JSON.stringify(at);
+            if (positions.has(key)) return false;
+            positions.add(key);
+            let v: unknown = value.data;
+            for (const part of at) {
+                if (v === null || typeof v !== "object" || !Object.hasOwn(v, part)) return false;
+                v = Reflect.get(v, part);
+            }
+            return v === null;
+        });
+    }, "Each link must replace a unique null placeholder.").superRefine((value, ctx) => {
+        try { readGraphPage(value); }
+        catch (error) { ctx.addIssue({ code: "custom", message: reason(error) }); }
+    });
+    const base = {
+        title: z.string().min(1).default("LinkRPC graph"), root: address.default(root),
+        linkLabels: z.record(z.string(), z.string().min(1)).optional(),
+        expandInline: z.array(z.string()).optional(),
+    };
+    const documentSchema = z.discriminatedUnion("mode", [
+        z.object({ mode: z.literal("snapshot"), ...base, nodes: z.array(z.object({ ref: address, snapshot })) }),
+        z.object({
+            mode: z.literal("hub"), ...base,
+            serviceId: z.string().min(1).refine(id => isValidServiceId(id) && !id.includes("::") && /^[\x21-\x7e]+$/.test(id),
+                "Use a slash-separated Hub service ID, not a method or URL."),
+        }),
+        z.object({
+            mode: z.literal("live"), ...base, serviceId: z.string().default(""),
+            endpoint: z.url().refine(value => {
+                if (!URL.canParse(value)) return false;
+                const url = new URL(value);
+                const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+                return (url.protocol === "wss:" || (url.protocol === "ws:" && local))
+                    && !url.username && !url.password && !url.search && !url.hash;
+            }, "Use wss:// or a loopback ws:// endpoint without credentials, query or fragment."),
+        }),
+    ]);
+    type Remote = Exclude<z.infer<typeof documentSchema>, { mode: "snapshot" }>;
+    type Session = Awaited<ReturnType<typeof openGraph>>;
+    type Source = { kind: "snapshot"; values: ReadonlyMap<string, GraphState> }
+        | { kind: "live"; session: Session; spec: Remote };
+    type State =
+        | { kind: "loading" | "standalone" | "unbound" | "empty" }
+        | { kind: "malformed" | "host-error"; message: string }
+        | { kind: "connect"; spec: Remote; busy: boolean; error?: string }
+        | { kind: "ready"; title: string; root: Address; source: Source; linkLabels?: Record<string, string>; expandInline?: string[] };
+    type Snapshot = z.infer<typeof snapshot>;
+    type Value = Snapshot["data"];
+    interface Reading {
+        readonly state: GraphState | { kind: "closed" };
+        readonly previous?: Snapshot;
+        readonly updates: number;
+        readonly list?: LiveList;
+    }
+    interface Boundary extends Reading {
+        readonly ref: Address;
+        readonly original: Address;
+        readonly key: string;
+        readonly number: number;
+        readonly back?: Row;
+    }
+    type More = { kind: "more"; path: string; request?: { list: LiveList; count: number } };
+    type Continuation = More | { kind: "loading" } | { kind: "error"; message: string };
+    interface Collection {
+        readonly pages: Boundary[];
+        readonly items: { key: string; snapshot: Snapshot; source: Boundary }[];
+        readonly total?: number;
+        readonly gap?: string;
+        next?: Continuation;
+    }
+    interface Row {
+        readonly path: string;
+        readonly location: string;
+        readonly name: string;
+        readonly parent?: Row;
+        readonly depth: number;
+        readonly link?: Boundary;
+        readonly source?: Boundary;
+        readonly index?: number;
+        readonly collection?: Collection;
+        readonly continuation?: Continuation;
+        readonly expanded: boolean;
+        readonly expandable: boolean;
+        readonly caption: string;
+        readonly value?: Value;
+        readonly previous?: Value;
+    }
+    const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
+    function propertyPath(parent: Row, key: string): string {
+        const part = Array.isArray(parent.value) ? `[${key}]` : /^[a-z_$][\w$]*$/i.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
+        return parent.location + part;
+    }
+    // Include the target so a replaced edge cannot silently open a different object.
+    const childPath = (parent: string, field: string, ref?: Address) =>
+        parent + "/" + encodeURIComponent(JSON.stringify([field, ref && keyOf(ref)]));
+    const pagePath = (parent: string, key: string) => `${parent}/page/${encodeURIComponent(key)}`;
+    const closed: Reading = { state: { kind: "closed" }, updates: 0 };
+
+    function childOf(data: Value | undefined, key: string): Value | undefined {
+        return data && typeof data === "object" && Object.hasOwn(data, key)
+            ? Array.isArray(data) ? data[Number(key)] : data[key] : undefined;
+    }
+    // As in the CLI, a label supplements the property name. Only consult already loaded fields.
+    const labelPaths = [
+        ["title"], ["displayName"], ["label"], ["name"], ["toolCall", "displayName"], ["toolCall", "toolName"], ["toolName"],
+        ["message", "text"], ["message", "markdown"], ["request"], ["text"], ["markdown"], ["content", "markdown"],
+        ["content"], ["error", "message"], ["message"], ["output"], ["kind"], ["type"],
+    ];
+    function preview(data: Value | undefined): string {
+        if (data === undefined) return "";
+        if (typeof data === "string") return data.slice(0, 160) || '""';
+        if (data === null || typeof data !== "object") return String(data);
+        if (Array.isArray(data)) return `${data.length} ${data.length === 1 ? "item" : "items"}`;
+        for (const path of labelPaths) {
+            const value = path.reduce<Value | undefined>(childOf, data);
+            if (typeof value !== "string" || !value.trim()) continue;
+            const status = childOf(data.toolCall ?? data, "status");
+            return value.slice(0, 160) + (typeof status === "string" && status !== value ? ` · ${status}` : "");
+        }
+        const fields = Object.keys(data);
+        return fields.filter(key => typeof data[key] !== "object" && data[key] !== undefined).slice(0, 3)
+            .map(key => `${key}: ${String(data[key]).slice(0, 60)}`).join(" · ")
+            || `${fields.length} ${fields.length === 1 ? "field" : "fields"}`;
+    }
+
+    function description(row: Row): string {
+        if (row.link?.back) return `Back to ${row.link.back.name}`;
+        switch (row.link?.state.kind) {
+            case "error": return "Unavailable";
+            case "stale": return "Stale";
+            case "loading": return "Loading...";
+            default: return row.caption || (row.link ? "Load on demand" : "");
+        }
+    }
+    function displayName(row: Row): string {
+        return row.expandable && (row.source || row.name.length > 22) && row.caption && row.value !== undefined ? row.caption : row.name;
+    }
+    function countLabel(list: Collection): string {
+        const count = list.items.length;
+        if (list.total !== undefined && count < list.total) return `${count} of ${list.total}`;
+        return list.next ? `${count} loaded` : `${count} ${count === 1 ? "item" : "items"}`;
+    }
+
+    type Pane = "tree" | "fields";
+    class LiveList {
+        private readonly source: ReturnType<Session["collection"]>;
+        private readonly ranges = new Map<string, { dispose(): void }>();
+        private disposed = false;
+        readonly state: IObservable<GraphCollectionState>;
+        readonly step = observableValue(this, 20);
+        readonly sizes: readonly number[];
+        readonly problem = observableValue<string | undefined>(this, undefined);
+
+        constructor(session: Session, ref: Address, readonly kind: "indexed" | "prepend", size: number) {
+            this.source = session.collection(ref);
+            this.state = observableFromEvent<GraphCollectionState, void>(this.source.onChange, this.source.get);
+            if (size) this.step.set(size, undefined);
+            this.sizes = [...new Set([1, 5, 10, 20, 50, 100, this.step.get()])].sort((a, b) => a - b);
+            // Borrow the already observed first page. Keep the head of a log, but
+            // replace a catalog's initial watch with the visible slices.
+            const head = this.source.observeRange(0);
+            if (kind === "indexed") {
+                if (size) head.dispose();
+                else this.ranges.set("empty", head);
+            }
+        }
+        watch(visible: ReadonlySet<number>): void {
+            if (this.disposed || this.kind !== "indexed") return;
+            const length = this.source.get().items.length;
+            const indices = length ? [...visible].filter(i => i < length).sort((a, b) => a - b) : [0];
+            const keep = new Set<string>();
+            for (let i = 0; i < indices.length;) {
+                const start = indices[i++]!;
+                let end = start + 1;
+                while (indices[i] === end) { i++; end++; }
+                const key = `${start}:${end}`;
+                keep.add(key);
+                if (!this.ranges.has(key)) this.ranges.set(key, this.source.observeRange(start, end - start));
+            }
+            for (const [key, range] of this.ranges) if (!keep.has(key)) {
+                range.dispose();
+                this.ranges.delete(key);
+            }
+        }
+        async load(count: number): Promise<string | undefined> {
+            if (this.disposed || this.source.get().loading) return;
+            const last = this.source.get().items.at(-1)?.key;
+            try {
+                await this.source.loadMore(count);
+            } catch (error) {
+                if (!this.disposed && !this.source.get().error) this.problem.set(reason(error), undefined);
+                return;
+            }
+            const { items } = this.source.get();
+            return items[items.findIndex(item => item.key === last) + 1]?.key;
+        }
+        dispose(): void {
+            this.disposed = true;
+            this.ranges.clear();
+            this.source.dispose();
+        }
+    }
+
+    function observe(session: Session, ref: Address): IObservable<Reading> {
+        const cell = session.cell(ref);
+        let reading: Reading = { state: { kind: "loading" }, updates: 0 };
+        return observableFromEvent<Reading, void>(notify => {
+            let latest: Snapshot | undefined, previous: Snapshot | undefined;
+            let updates = 0;
+            const watch = cell.onChange(() => { update(); notify(); });
+            function update() {
+                const state = cell.get();
+                if (state.kind === "ready" && state.snapshot !== latest) {
+                    previous = latest;
+                    latest = state.snapshot;
+                    if (previous) updates++;
+                    const page = latest.pageKeys && readGraphPage(latest);
+                    if (page?.collection && ref.mode === "live" && ref.params?.after === undefined && !ref.params?.offset) {
+                        const list = new LiveList(session, ref, page.collection.kind, page.items.length);
+                        reading = { state, updates, list };
+                        watch.dispose();
+                        return;
+                    }
+                }
+                reading = { state, previous, updates };
+            }
+            update();
+            return { dispose() { watch.dispose(); reading.list?.dispose(); } };
+        }, () => reading);
+    }
+
+    function parseDocument(input: unknown): State {
+        const parsed = documentSchema.safeParse(input);
+        if (!parsed.success) return { kind: "malformed", message: z.prettifyError(parsed.error) };
+        const doc = parsed.data;
+        if (doc.mode !== "snapshot") return { kind: "connect", spec: doc, busy: false };
+        if (!doc.nodes.length) return { kind: "empty" };
+        const values = new Map<string, GraphState>();
+        for (const node of doc.nodes) {
+            const key = keyOf(node.ref);
+            if (values.has(key)) return { kind: "malformed", message: `Duplicate address: ${label(node.ref)}` };
+            values.set(key, { kind: "ready", snapshot: node.snapshot });
+        }
+        if (!values.has(keyOf(doc.root))) return { kind: "malformed", message: `Missing root: ${label(doc.root)}` };
+        return { kind: "ready", title: doc.title, root: doc.root, linkLabels: doc.linkLabels, expandInline: doc.expandInline,
+            source: { kind: "snapshot", values } };
+    }
+
+    interface LogEntry {
+        readonly index: number;
+        readonly time: string;
+        readonly incoming: boolean;
+        readonly bytes: number;
+        readonly summary: string;
+        readonly details: string[];
+        readonly json?: string;
+    }
+    const encoder = new TextEncoder();
+    const formatBytes = (bytes: number) => bytes < 1024 ? `${bytes} B`
+        : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1024 / 1024).toFixed(2)} MiB`;
+    const messagesPerPage = 50;
+    const maxMessages = 1000;
+    const maxLogBytes = 8 * 1024 * 1024;
+    class MessageLog {
+        private readonly slots = new Map<number, { ref: Address; path?: string }>();
+        private readonly entries: LogEntry[] = [];
+        private retainedBytes = 0;
+        readonly totals = observableValue(this, { sent: 0, received: 0, sentBytes: 0, receivedBytes: 0 });
+        readonly demand = observableValue(this, { live: 0, fixed: 0 });
+        readonly visible = observableValue(this, false);
+        readonly selected = observableValue<LogEntry | undefined>(this, undefined);
+        readonly pageEnd = observableValue<number | undefined>(this, undefined);
+
+        record(message: Readonly<GraphSyncMessage>, paths: ReadonlyMap<string, string>, time = new Date().toISOString().slice(11, 23)): void {
+            const json = JSON.stringify(message);
+            const bytes = encoder.encode(json).byteLength;
+            const details: string[] = [];
+            let firstAction: string | undefined;
+            const describe = (action: string, slot: number, size?: number) => {
+                const target = this.slots.get(slot);
+                const path = target && (paths.get(keyOf(target.ref)) ?? target.path);
+                const short = path && path.length > 30 ? "..." + path.slice(-27) : path;
+                firstAction ??= `${action} #${slot}${short ? `  ${short}` : ""}`;
+                details.push(`${action} #${slot}${path ? `  ${path}` : ""}${target ? `  (${label(target.ref)})` : ""}`
+                    + (size === undefined ? "" : ` · ${formatBytes(size)}`));
+            };
+            const incoming = "seq" in message;
+            let summary: string;
+            if (incoming) {
+                for (const item of message.updates) {
+                    const size = encoder.encode(JSON.stringify(item)).byteLength;
+                    if (typeof item === "number") describe("Cache confirmed", item, size);
+                    else if (Array.isArray(item)) describe(`Append ${item[1]} to ${item[2]}`, item[0], size);
+                    else if ("patch" in item) describe(`${item.sealed ? "Seal · " : ""}Patch from frame ${item.base} (${item.patch.length} ${item.patch.length === 1 ? "edit" : "edits"})`, item.slot, size);
+                    else describe("error" in item ? `Error: ${item.error}` : item.sealed ? "Seal · Snapshot" : "Snapshot", item.slot, size);
+                }
+                summary = `Frame ${message.seq}`;
+            } else if ("through" in message) {
+                for (const slot of message.drop ?? []) {
+                    describe("Drop", slot);
+                    this.slots.delete(slot);
+                }
+                for (const { slot, ref, have } of message.add ?? []) {
+                    this.slots.set(slot, { ref, path: paths.get(keyOf(ref)) });
+                    describe(have ? "Check cache" : ref.mode === "live" ? "Watch" : "Fetch", slot);
+                }
+                summary = `ACK ${message.through}`;
+            } else {
+                this.slots.clear();
+                summary = "Open sync stream";
+            }
+            if (!incoming && (!("through" in message) || message.add || message.drop)) {
+                const live = [...this.slots.values()].filter(slot => slot.ref.mode === "live").length;
+                this.demand.set({ live, fixed: this.slots.size - live }, undefined);
+            }
+            if (firstAction) summary += ` · ${firstAction}${details.length > 1 ? ` +${details.length - 1} more` : ""}`;
+            const old = this.totals.get();
+            const index = old.sent + old.received + 1;
+            const keep = bytes <= maxLogBytes;
+            this.entries.push({ index, time, incoming, bytes, summary, details, json: keep ? json : undefined });
+            if (keep) this.retainedBytes += bytes;
+            while (this.entries.length > maxMessages || this.retainedBytes > maxLogBytes) {
+                const expired = this.entries.shift()!;
+                if (expired.json) this.retainedBytes -= expired.bytes;
+                if (this.selected.get() === expired) this.selected.set(undefined, undefined);
+            }
+            this.totals.set(incoming
+                ? { ...old, received: old.received + 1, receivedBytes: old.receivedBytes + bytes }
+                : { ...old, sent: old.sent + 1, sentBytes: old.sentBytes + bytes }, undefined);
+        }
+        get retained(): number { return this.entries.length; }
+        page(end: number): LogEntry[] {
+            const first = this.entries[0]?.index ?? 1;
+            const offset = this.retained <= messagesPerPage || end < first ? messagesPerPage : end - first + 1;
+            return this.entries.slice(Math.max(0, offset - messagesPerPage), offset).reverse();
+        }
+        clear(disconnect = false): void {
+            this.entries.length = 0;
+            this.retainedBytes = 0;
+            if (disconnect) this.slots.clear();
+            transaction(tx => {
+                this.totals.set({ sent: 0, received: 0, sentBytes: 0, receivedBytes: 0 }, tx);
+                this.pageEnd.set(undefined, tx);
+                this.selected.set(undefined, tx);
+                if (disconnect) {
+                    this.visible.set(false, tx);
+                    this.demand.set({ live: 0, fixed: 0 }, tx);
+                }
+            });
+        }
+    }
+
+    const modelProps = {
+        connectHost: prop.const<boolean>(), initial: prop.const<State>(), readOnly: prop.const<boolean>(),
+        expanded: prop.const<readonly string[]>(), selected: prop.const<string>(), query: prop.const<string>(),
+        messages: prop.const<MessageLog>(),
+    };
+    class GraphModel extends ViewModel(modelProps) {
+        private readonly _state = observableValue(this, this.props.initial);
+        private readonly _readOnly = observableValue(this, this.props.readOnly);
+        private readonly _expanded = observableValue(this, new Set(this.props.expanded));
+        private readonly _selected = observableValue(this, this.props.selected);
+        private readonly _query = observableValue(this, this.props.query);
+        private readonly _bindings = observableValue(this, new Map<string, Address>());
+        private readonly _parameterError = observableValue<{ path: string; message: string } | undefined>(this, undefined);
+        private readonly _raw = observableValue(this, false);
+        private cells = new Map<string, IObservable<Reading>>();
+        private readonly visible: Record<Pane, Map<LiveList, Set<number>>> = { tree: new Map(), fields: new Map() };
+        private identities = new Map<string, number>();
+        private lastIdentity = 0;
+        private paths = new Map<string, string>();
+        private request?: AbortController;
+        private hostChannel?: Channel<undefined>;
+        private signing?: ReturnType<typeof createManagedSigningChannel>;
+        private disposed = false;
+        readonly state: IObservable<State> = this._state;
+        readonly readOnly: IObservable<boolean> = this._readOnly;
+        readonly selected: IObservable<string> = this._selected;
+        readonly query: IObservable<string> = this._query;
+        readonly parameterError: IObservable<{ path: string; message: string } | undefined> = this._parameterError;
+        readonly raw: IObservable<boolean> = this._raw;
+        readonly messages = this.props.messages;
+
+        readonly rows: IObservable<readonly Row[]> = derived(this, reader => {
+            const state = this._state.read(reader);
+            if (state.kind !== "ready") return [];
+            const expanded = this._expanded.read(reader);
+            const bindings = this._bindings.read(reader);
+            const rows: Row[] = [];
+            const ancestors = new Map<string, Row>();
+            const identities = new Map<string, number>();
+            const next = new Map<string, IObservable<Reading>>();
+            const paths = new Map<string, string>();
+            const read = (ref: Address, key: string): Reading => {
+                if (state.source.kind === "snapshot") {
+                    return { updates: 0, state: state.source.values.get(key) ?? { kind: "error", message: "Not included in this snapshot." } };
+                }
+                const observed = next.get(key) ?? this.cells.get(key) ?? observe(state.source.session, ref);
+                next.set(key, observed);
+                return observed.read(reader);
+            };
+            const identity = (key: string) => {
+                const number = identities.get(key) ?? this.identities.get(key) ?? ++this.lastIdentity;
+                identities.set(key, number);
+                return number;
+            };
+            const collect = (head: Boundary, path: string, location: string): Collection | undefined => {
+                if (!("snapshot" in head.state)) return;
+                if (head.list) {
+                    const { items, total, next, loading, gap, error: loadError } = head.list.state.read(reader);
+                    const error = loadError ?? head.list.problem.read(reader);
+                    const sources = new Map<Snapshot, Boundary>();
+                    const list: Collection = { pages: [], items: [], total, gap };
+                    for (const item of items) {
+                        const { ref, snapshot } = item.source;
+                        let source = sources.get(snapshot);
+                        if (!source) {
+                            const key = keyOf(ref);
+                            source = { key, ref, original: ref, number: identity(key), state: { kind: "ready", snapshot }, updates: 0 };
+                            sources.set(snapshot, source);
+                            list.pages.push(source);
+                            if (!paths.has(key)) paths.set(key, `${location} (rows from ${item.key})`);
+                        }
+                        list.items.push({ ...item, source });
+                    }
+                    if (!list.pages.length) list.pages.push(head);
+                    if (error) list.next = { kind: "error", message: error };
+                    else if (loading) list.next = { kind: "loading" };
+                    else if (next) {
+                        const count = head.list.step.read(reader);
+                        const key = keyOf({ ...next, params: { ...next.params, first: count } });
+                        paths.set(key, `${location} (load ${count} more)`);
+                        list.next = { kind: "more", path: pagePath(path, key), request: { list: head.list, count } };
+                    }
+                    return list;
+                }
+                let page = readGraphPage(head.state.snapshot);
+                if (!page) return;
+                const list: Collection = { pages: [head], items: [], total: page.total };
+                const seen = new Set([head.key]);
+                const keys = new Set<string>();
+                let source = head;
+                for (;;) {
+                    if (page.items.some(item => keys.has(item.key))) {
+                        list.next = { kind: "error", message: "Duplicate item key. The collection may have changed." };
+                        break;
+                    }
+                    for (const item of page.items) {
+                        keys.add(item.key);
+                        list.items.push({ ...item, source });
+                    }
+                    const ref = page.next;
+                    if (!ref) break;
+                    const key = keyOf(ref);
+                    if (seen.has(key)) {
+                        list.next = { kind: "error", message: "Repeated page link." };
+                        break;
+                    }
+                    const request = pagePath(path, key);
+                    if (!expanded.has(request)) {
+                        list.next = { kind: "more", path: request };
+                        break;
+                    }
+                    seen.add(key);
+                    source = { ...read(ref, key), key, ref, original: ref, number: identity(key) };
+                    list.pages.push(source);
+                    if (!paths.has(key)) paths.set(key, `${location} (page ${list.pages.length})`);
+                    const state = source.state;
+                    if (!("snapshot" in state)) {
+                        list.next = state.kind === "error" ? { kind: "error", message: state.message } : { kind: "loading" };
+                        break;
+                    }
+                    page = readGraphPage(state.snapshot);
+                    if (!page) {
+                        list.next = { kind: "error", message: "The continuation is not a page." };
+                        break;
+                    }
+                }
+                return list;
+            };
+            // A displayed path spans multiple snapshots. Link positions are relative to the nearest one.
+            const walk = (parent: Row | undefined, field: string, value: Value | undefined, previous: Value | undefined,
+                at: string[], links: ReadonlyMap<string, Address>, ref?: Address, source?: Boundary, index?: number): void => {
+                const path = parent ? childPath(parent.path, field, ref) : "";
+                const location = !parent ? "$" : !source && at.length === 0 ? `${parent.location}@` : propertyPath(parent, field);
+                const name = !parent ? "Root" : Array.isArray(parent.value) ? `[${field}]` : field || '""';
+                const open = !parent || expanded.has(path);
+                let link: Boundary | undefined;
+                if (ref) {
+                    const original = ref;
+                    ref = bindings.get(path) ?? ref;
+                    const key = keyOf(ref);
+                    const number = identity(key);
+                    const back = ancestors.get(key);
+                    const reading = open && !back ? read(ref, key) : closed;
+                    link = { ...reading, key, ref, original, number, back };
+                    const snapshot = "snapshot" in reading.state ? reading.state.snapshot : undefined;
+                    value = snapshot?.data;
+                    previous = reading.previous?.data;
+                    if (open && !back && !paths.has(key)) paths.set(key, location);
+                    if (snapshot) {
+                        at = [];
+                        links = new Map(snapshot.links.map(edge => [JSON.stringify(edge.at), edge.to]));
+                    }
+                }
+                const expandable = link ? !link.back : !!value && typeof value === "object" && Object.keys(value).length > 0;
+                const collection = link && collect(link, path, location);
+                const caption = collection ? countLabel(collection) : parent && link && state.linkLabels && Object.hasOwn(state.linkLabels, field)
+                    ? state.linkLabels[field]! : preview(value);
+                const row: Row = { name, parent, depth: parent ? parent.depth + 1 : 0, path, location,
+                    link, source, index, collection, value, previous, caption, expandable, expanded: open && expandable };
+                rows.push(row);
+                if (!row.expanded || value === undefined) return;
+                if (link) ancestors.set(link.key, row);
+                if (collection) {
+                    for (const [index, item] of collection.items.entries()) {
+                        const edges = new Map(item.snapshot.links.map(edge => [JSON.stringify(edge.at), edge.to]));
+                        const before = childOf(childOf(item.source.previous?.data, "items"), item.key);
+                        walk(row, item.key, item.snapshot.data, before, [], edges, edges.get("[]"), item.source, index);
+                    }
+                    if (collection.next) rows.push({
+                        path: collection.next.kind === "more" ? collection.next.path : pagePath(path, collection.pages.at(-1)!.key),
+                        location, name: "Load more", parent: row, depth: row.depth + 1,
+                        expanded: false, expandable: false, caption, continuation: collection.next,
+                    });
+                } else if (link && value === null && links.has("[]")) {
+                    walk(row, "@", undefined, undefined, [], links, links.get("[]"));
+                } else if (value !== null && typeof value === "object") {
+                    for (const [key, child] of Object.entries(value)) {
+                        const pos = [...at, key];
+                        walk(row, key, child, childOf(previous, key), pos, links, child === null ? links.get(JSON.stringify(pos)) : undefined);
+                    }
+                }
+                if (link) ancestors.delete(link.key);
+            };
+            walk(undefined, "", undefined, undefined, [], new Map(), state.root);
+            this.cells = next;
+            this.identities = identities;
+            this.paths = paths;
+            return rows;
+        });
+        readonly filtered: IObservable<readonly Row[]> = derived(this, reader => {
+            const query = this._query.read(reader).trim().toLowerCase();
+            const rows = this.rows.read(reader);
+            return query ? rows.filter(row => !row.continuation && `${row.location} ${row.name} ${row.link ? label(row.link.ref) : ""} ${description(row)}`.toLowerCase().includes(query)) : rows;
+        });
+
+        constructor(props: PropsOut<typeof modelProps>) {
+            super(props);
+            if (props.connectHost) void this.startHost().catch(error => this.hostError(reason(error)));
+        }
+        private async startHost(): Promise<void> {
+            if (window.parent === window) { this._state.set({ kind: "standalone" }, undefined); return; }
+            const { VsCodeAppHostClient, WebEditorClient, WindowMessageTransport } = await import("https://esm.sh/@vscode/web-editors@0.0.2-0?target=es2022&deps=@vscode/hubrpc@0.0.2-54");
+            if (this.disposed) return;
+            this.hostChannel = JsonRpcChannel.create(new WindowMessageTransport(window, window.parent));
+            const host = this._store.add(new VsCodeAppHostClient({ connection: new HubRpcConnection(this.hostChannel) }));
+            const context = await host.getContext();
+            if (this.disposed) return;
+            if (!context.dataDocument) { this._state.set({ kind: "unbound" }, undefined); return; }
+            const editor = new WebEditorClient({ connection: host.connection, contentType: "json", onError: m => this.hostError(m) });
+            this._store.add(editor.onDidChangeContent(({ content }) => this.replace(parseDocument(content))));
+            this._store.add(editor.onDidApplyHostEdits(({ content }) => this.replace(parseDocument(content))));
+            this._store.add(editor.onDidChangeReadOnly(e => this._readOnly.set(e.readOnly, undefined)));
+            this._store.add(editor);
+            await editor.onDidConnect;
+        }
+        private hostError(message: string): void {
+            if (!this.disposed) this.replace({ kind: "host-error", message });
+        }
+        private release(): void {
+            const state = this._state.get();
+            if (state.kind === "ready" && state.source.kind === "live") state.source.session.dispose();
+            this.request?.abort();
+            this.request = undefined;
+            this.cells.clear();
+            this.visible.tree.clear();
+            this.visible.fields.clear();
+            this.identities.clear();
+            this.lastIdentity = 0;
+            this.paths.clear();
+            this.messages.clear(true);
+        }
+        private replace(state: State): void {
+            const before = this._state.get();
+            this.release();
+            transaction(tx => {
+                this._state.set(state, tx);
+                this._bindings.set(new Map(), tx);
+                this._parameterError.set(undefined, tx);
+                if (state.kind === "ready" && before.kind === "ready"
+                    && state.source.kind === "snapshot" && before.source.kind === "snapshot"
+                    && keyOf(before.root) === keyOf(state.root)) return;
+                this._expanded.set(new Set(), tx);
+                this._selected.set("", tx);
+                this._raw.set(false, tx);
+                this._query.set("", tx);
+            });
+        }
+        async connect(spec: Remote, token: string): Promise<void> {
+            const request = this.request = new AbortController();
+            this._state.set({ kind: "connect", spec, busy: true }, undefined);
+            try {
+                const trace = (message: Readonly<GraphSyncMessage>) => {
+                    if (!request.signal.aborted) this.messages.record(message, this.paths);
+                };
+                let session: Session;
+                if (spec.mode === "hub") {
+                    if (!this.hostChannel) throw new Error("Open this document in a VS Code App host to use the Hub.");
+                    this.signing ??= createManagedSigningChannel(this.hostChannel, {
+                        autoNegotiateCaps: true,
+                        consumer: { name: "LinkRPC Graph Explorer", purpose: "Read the selected graph and follow expanded nodes." },
+                    }).catch(error => { this.signing = undefined; throw error; });
+                    const { channel } = await this.signing;
+                    request.signal.throwIfAborted();
+                    session = openHubGraph(channel.sender, spec.serviceId, trace);
+                } else {
+                    session = await openGraph(spec.endpoint, spec.serviceId, token, request.signal, trace);
+                }
+                if (request.signal.aborted) { session.dispose(); return; }
+                this._state.set({ kind: "ready", title: spec.title, root: spec.root, linkLabels: spec.linkLabels, expandInline: spec.expandInline,
+                    source: { kind: "live", spec, session } }, undefined);
+            } catch (error) {
+                if (!request.signal.aborted) this._state.set({ kind: "connect", spec, busy: false, error: reason(error) }, undefined);
+            }
+        }
+        disconnect(spec: Remote): void { this.replace({ kind: "connect", spec, busy: false }); }
+        search(value: string): void { this._query.set(value, undefined); }
+        toggleRaw(): void { this._raw.set(!this._raw.get(), undefined); }
+        select(row: Row): void { this._selected.set(row.path, undefined); }
+        reveal(row: Row): void {
+            transaction(tx => {
+                this._query.set("", tx);
+                this._selected.set(row.path, tx);
+            });
+        }
+        bind(row: Row, json?: string, text?: [string, string]): void {
+            if (!row.link?.original.params) return;
+            const original = row.link.original;
+            const bindings = new Map(this._bindings.get());
+            const expanded = new Set(this._expanded.get());
+            for (const key of bindings.keys()) if (key.startsWith(row.path + "/")) bindings.delete(key);
+            for (const key of expanded) if (key.startsWith(row.path + "/")) expanded.delete(key);
+            if (json === undefined) bindings.delete(row.path);
+            else {
+                try {
+                    const params = queryParams.parse(JSON.parse(json));
+                    if (text) params[text[0]] = text[1];
+                    bindings.set(row.path, address.parse({ ...original, params }));
+                } catch (error) {
+                    this._parameterError.set({ path: row.path, message: reason(error) }, undefined);
+                    return;
+                }
+            }
+            if (row.parent) expanded.add(row.path);
+            transaction(tx => {
+                this._parameterError.set(undefined, tx);
+                this._bindings.set(bindings, tx);
+                this._expanded.set(expanded, tx);
+                this._selected.set(row.path, tx);
+                this._query.set("", tx);
+            });
+        }
+        viewport(pane: Pane, rows: readonly Row[]): void {
+            const before = this.visible[pane];
+            const current = this.visible[pane] = new Map<LiveList, Set<number>>();
+            for (const row of rows) {
+                for (let item: Row | undefined = row; item; item = item.parent) {
+                    const list = item.parent?.link?.list;
+                    if (list?.kind !== "indexed" || item.index === undefined) continue;
+                    let indices = current.get(list);
+                    if (!indices) current.set(list, indices = new Set());
+                    indices.add(item.index);
+                }
+            }
+            for (const list of new Set([...before.keys(), ...current.keys()])) {
+                list.watch(new Set([...(this.visible.tree.get(list) ?? []), ...(this.visible.fields.get(list) ?? [])]));
+            }
+        }
+        loadMore({ path, request }: More): void {
+            if (!request) {
+                this._expanded.set(new Set(this._expanded.get()).add(path), undefined);
+                return;
+            }
+            void request.list.load(request.count).then(key => {
+                if (key === undefined || this._selected.get() !== path) return;
+                const row = this.rows.get().find(item => item.index !== undefined && item.parent?.link?.list === request.list
+                    && item.parent.collection?.items[item.index]?.key === key);
+                if (row) this.select(row);
+            });
+        }
+        reload(list: Boundary): void {
+            this.cells.delete(list.key);
+            this._expanded.set(new Set(this._expanded.get()), undefined);
+        }
+        open(row: Row, collapse = false): void {
+            if (row.continuation) {
+                if (row.continuation.kind === "more") this.loadMore(row.continuation);
+                return;
+            }
+            const target = row.link?.back ?? row;
+            const next = new Set(this._expanded.get());
+            if (collapse) {
+                for (const path of next) if (path === row.path || path.startsWith(row.path + "/")) next.delete(path);
+            } else if (target.parent && target.expandable && !target.expanded) {
+                next.add(target.path);
+                const state = this._state.get();
+                if (target.link && state.kind === "ready") {
+                    // Link paths also encode the address, so these inline paths can never start another read.
+                    for (const field of state.expandInline ?? []) next.add(childPath(target.path, field));
+                }
+            }
+            transaction(tx => {
+                this._selected.set(target.path, tx);
+                if (next.size !== this._expanded.get().size) this._expanded.set(next, tx);
+                this._query.set("", tx);
+            });
+        }
+        collapseAll(): void {
+            transaction(tx => {
+                this._expanded.set(new Set(), tx);
+                this._selected.set("", tx);
+                this._query.set("", tx);
+                this._bindings.set(new Map(), tx);
+                this._parameterError.set(undefined, tx);
+            });
+        }
+        override dispose(): void {
+            this.disposed = true;
+            this.release();
+            super.dispose();
+        }
+    }
+
+    function Chevron() {
+        return <svg className="chevron" aria-hidden="true" width="12" height="12" viewBox="0 0 12 12">
+            <path d="M4 2l4 4-4 4" stroke="currentColor" fill="none" strokeWidth="1.4" />
+        </svg>;
+    }
+    function ItemIcon({ folder }: { folder: boolean }) {
+        return <svg className="item-icon" aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"
+            fill="none" stroke="currentColor" strokeLinejoin="round">
+            {folder ? <path d="M1.5 3.5h5l2 2h6v8h-13z M1.5 6.5h13" />
+                : <path d="M3.5 1.5h6l3 3v10h-9z M9.5 1.5v3h3 M5.5 8h5 M5.5 10.5h4" />}
+        </svg>;
+    }
+    function useViewport(model: GraphModel, pane: Pane, ref: React.RefObject<HTMLElement | null>, rows: readonly Row[], owner?: Row) {
+        React.useLayoutEffect(() => {
+            const viewport = ref.current!;
+            const children = (pane === "tree" ? viewport : viewport.querySelector("dl.details"))?.children;
+            function measure() {
+                const { top, bottom } = viewport.getBoundingClientRect();
+                const visible: Row[] = owner ? [owner] : [];
+                if (children && bottom > top) {
+                    // Nested expansions and wrapped inspector fields have variable heights.
+                    let lo = 0, hi = Math.min(rows.length, children.length);
+                    while (lo < hi) {
+                        const mid = (lo + hi) >>> 1;
+                        if (children[mid]!.getBoundingClientRect().bottom <= top) lo = mid + 1;
+                        else hi = mid;
+                    }
+                    for (let i = lo; i < rows.length && i < children.length; i++) {
+                        if (children[i]!.getBoundingClientRect().top >= bottom) break;
+                        visible.push(rows[i]!);
+                    }
+                }
+                model.viewport(pane, visible);
+            }
+            measure();
+            const resize = new ResizeObserver(measure);
+            resize.observe(viewport);
+            viewport.addEventListener("scroll", measure);
+            return () => { resize.disconnect(); viewport.removeEventListener("scroll", measure); };
+        }, [model, pane, ref, rows, owner]);
+        React.useLayoutEffect(() => () => model.viewport(pane, []), [model, pane]);
+    }
+    function Outline({ model, rows, current, query, active, occurrences, canCollapse }: {
+        model: GraphModel; rows: readonly Row[]; current: Row; query: string; active: ReadonlyMap<string, Row>; canCollapse: boolean;
+        occurrences: ReadonlyMap<string, readonly Row[]>;
+    }) {
+        const tree = React.useRef<HTMLDivElement>(null);
+        const selection = React.useRef<HTMLDivElement>(null);
+        const lastPath = React.useRef(current.path);
+        React.useLayoutEffect(() => {
+            const resize = new ResizeObserver(() => selection.current?.scrollIntoView({ block: "nearest", inline: "nearest" }));
+            resize.observe(tree.current!);
+            return () => resize.disconnect();
+        }, []);
+        React.useLayoutEffect(() => {
+            if (lastPath.current !== current.path) selection.current?.focus({ preventScroll: true });
+            selection.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+            lastPath.current = current.path;
+        }, [current.path]);
+        useViewport(model, "tree", tree, rows);
+        function keyDown(event: React.KeyboardEvent, row: Row, index: number) {
+            if (event.ctrlKey || event.metaKey || event.altKey) return;
+            const next = rows[index + 1];
+            switch (event.key) {
+                case "Home": model.select(rows[0]!); break;
+                case "End": model.select(rows.at(-1)!); break;
+                case "ArrowUp": if (index) model.select(rows[index - 1]!); break;
+                case "ArrowDown": if (next) model.select(next); break;
+                case "ArrowLeft":
+                    if (row.expanded && row.parent) model.open(row, true);
+                    else if (row.parent) model.open(row.parent);
+                    break;
+                case "ArrowRight":
+                    if (!row.expanded) model.open(row);
+                    else if (next?.parent === row) model.select(next);
+                    break;
+                case "Enter": case " ": model.open(row); break;
+                default: return;
+            }
+            event.preventDefault();
+        }
+        const tabStop = rows.includes(current) ? current : rows[0];
+        return <nav className="outline" aria-label="Graph">
+            <div className="search line">
+                <input type="search" aria-label="Filter visible nodes" placeholder="Filter visible nodes"
+                    value={query} onChange={event => model.search(event.target.value)} />
+                <button disabled={!canCollapse} onClick={() => model.collapseAll()}>Collapse all</button>
+            </div>
+            <div className="tree" ref={tree} role="tree" aria-label="Graph explorer">
+                {rows.length === 0 && <p className="empty">No matching nodes.</p>}
+                {rows.map((row, index) => {
+                    const action = row.continuation;
+                    if (action) return <div role="treeitem" key={row.path} aria-level={row.depth + 1}
+                        aria-busy={action.kind === "loading"} aria-disabled={action.kind !== "more"}
+                        className={"row more" + (row === current ? " selected" : "")} aria-selected={row === current}
+                        ref={row === current ? selection : undefined} tabIndex={row === tabStop ? 0 : -1}
+                        onKeyDown={event => keyDown(event, row, index)}>
+                        <span className="indent" style={{ width: `${row.depth}em` }} />
+                        {action.kind === "error" ? <small className="problem" role="alert">{action.message}</small>
+                            : action.kind === "loading" ? <small role="status">Loading more...</small>
+                            : <><button tabIndex={-1} aria-label={`Load more ${row.parent!.name}`} onClick={() => model.open(row)}>
+                                {action.request ? `Load ${action.request.count} more` : "Load more"}</button>
+                                <small>{row.caption}</small></>}
+                    </div>;
+                    const shared = row.link && !row.expanded && !row.link.back && active.get(row.link.key);
+                    const count = row.link ? occurrences.get(row.link.key)!.length : 0;
+                    const hint = shared ? `Also open as ${shared.location}` : description(row);
+                    const name = displayName(row);
+                    return <div role="treeitem" aria-level={row.depth + 1} aria-selected={row === current}
+                        aria-expanded={row.expandable ? row.expanded : undefined} key={row.path}
+                        className={"row" + (row === current ? " selected" : "")} data-path={row.location}
+                        title={[row.location, hint, row.link && label(row.link.ref)].filter(Boolean).join("\n")}
+                        ref={row === current ? selection : undefined} tabIndex={row === tabStop ? 0 : -1}
+                        onKeyDown={event => keyDown(event, row, index)}
+                        onClick={() => model.open(row, row === current && row.expanded && !!row.parent)}>
+                        <span className="indent" style={{ width: `${row.depth}em` }} />
+                        {row.parent && row.expandable ? <button className="twist" tabIndex={-1} aria-expanded={row.expanded}
+                            aria-label={`${row.expanded ? "Collapse" : "Expand"} ${row.name}`}
+                            onClick={event => { event.stopPropagation(); model.open(row, row.expanded); }}><Chevron /></button>
+                            : <span className="twist" />}
+                        <ItemIcon folder={row.expandable} />
+                        <span className="clip key">{name}</span>
+                        <small className={"clip" + (row.link?.state.kind === "error" ? " problem" : "")}>{name !== row.name ? row.name : hint}</small>
+                        {row.link && <span data-node={row.link.number}
+                            className={"node-id" + (count > 1 ? " shared" : "") + (current.link?.key === row.link.key ? " match" : "")}
+                            title={`Node N${row.link.number} at ${count} visible ${count === 1 ? "path" : "paths"}. Equal numbers share one graph address.`}>
+                            N{row.link.number}{count > 1 && <> &times;{count}</>}
+                        </span>}
+                    </div>;
+                })}
+            </div>
+        </nav>;
+    }
+    function Scalar({ row }: { row: Row }) {
+        const { value, previous } = row;
+        const changed = previous !== undefined && value !== previous;
+        const prefix = typeof value === "string" && typeof previous === "string" && value.startsWith(previous) ? previous : "";
+        const text = typeof value === "string" ? value || '""' : typeof value === "object" ? JSON.stringify(value) : String(value);
+        return <pre>{!changed ? text : <>{prefix}<mark key={text.length} className="delta">{text.slice(prefix.length)}</mark></>}</pre>;
+    }
+    function Parameters({ model, row, error, offline }: { model: GraphModel; row: Row; error?: string; offline: boolean }) {
+        const { ref, original } = row.link!;
+        const params = ref.params!;
+        const primary = Object.keys(params).find(key => typeof params[key] === "string");
+        const other = Object.fromEntries(Object.entries(params).filter(([key]) => key !== primary));
+        const input = React.useRef<HTMLInputElement>(null);
+        const json = React.useRef<HTMLInputElement>(null);
+        function apply() {
+            model.bind(row, json.current!.value, primary === undefined ? undefined : [primary, input.current!.value]);
+        }
+        function reset() {
+            if (input.current) input.current.value = input.current.defaultValue;
+            json.current!.value = json.current!.defaultValue;
+            model.bind(row);
+        }
+        return <div className="parameters" role="group" aria-label="Query parameters" onKeyDown={event => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) {
+                event.preventDefault();
+                apply();
+            }
+        }}>
+            <strong>{offline ? "Query in snapshot" : "Server query"}</strong>
+            {primary !== undefined && <label>{primary}
+                <input ref={input} aria-label={`Parameter: ${primary}`} defaultValue={String(params[primary])} />
+            </label>}
+            <label>{primary === undefined ? "Parameters (JSON)" : "Other parameters (JSON)"}
+                <input ref={json} defaultValue={JSON.stringify(other)} />
+            </label>
+            {error && <p role="alert" className="problem">{error}</p>}
+            <div className="line">
+                <button onClick={apply} className="primary">{offline ? "Look up" : "Watch"}</button>
+                <button onClick={reset}>Reset</button>
+                {keyOf(ref) !== keyOf(original) && <small>Overridden here only</small>}
+            </div>
+        </div>;
+    }
+    function Details({ model, row, items, raw, offline, occurrences, parameterError }: {
+        model: GraphModel; row: Row; items: readonly Row[]; raw: boolean; offline: boolean;
+        occurrences: ReadonlyMap<string, readonly Row[]>; parameterError?: string;
+    }) {
+        const section = React.useRef<HTMLElement>(null);
+        useViewport(model, "fields", section, items, row);
+        const ancestors: Row[] = [];
+        let boundary = row;
+        for (let parent = row.parent; parent; parent = parent.parent) {
+            ancestors.unshift(parent);
+            if (!boundary.link && !boundary.source) boundary = parent;
+        }
+        const owner = boundary.link ?? boundary.source!;
+        const aliases = row.link ? occurrences.get(owner.key)!.filter(other => other !== row) : [];
+        const value = owner.state;
+        const snap = "snapshot" in value ? value.snapshot : undefined;
+        const kind = row.link ? owner.ref.mode : "inline";
+        const name = displayName(row);
+        const next = row.collection?.next;
+        const request = next?.kind === "more" && next.request;
+        return <section ref={section} className="inspector" aria-label="Inspector">
+            {ancestors.length > 0 && <nav className="crumbs" aria-label="Path">
+                {ancestors.map(parent => <React.Fragment key={parent.path}>
+                    <button className="clip" title={parent.location} onClick={() => model.open(parent)}>{displayName(parent)}</button><Chevron />
+                </React.Fragment>)}
+                <span className="clip" aria-current="page" title={row.location}>{name}</span>
+            </nav>}
+            <div className="line">
+                <h2 className="grow">{name}</h2>
+                {request && !raw && <select aria-label="Rows to load" value={request.count}
+                    onChange={event => request.list.step.set(Number(event.target.value), undefined)}>
+                    {request.list.sizes.map(n => <option key={n} value={n}>{n}</option>)}
+                </select>}
+                {next?.kind === "more" && !raw && <button onClick={() => model.loadMore(next)}>Load more</button>}
+                {next?.kind === "loading" && <small>Loading more...</small>}
+                {next?.kind === "error" && owner.list && <button onClick={() => model.reload(owner)}>Reload list</button>}
+                {snap && <button aria-pressed={raw} title="Show the containing graph snapshot" onClick={() => model.toggleRaw()}>{raw ? "Fields" : "JSON"}</button>}
+            </div>
+            {row.expandable && row.caption && row.caption !== name && <p className="caption">{row.caption}</p>}
+            {row.collection?.gap !== undefined && <p role="status" className="notice">
+                The latest rows no longer overlap the previous list. Use Load more to see older rows.
+            </p>}
+            {next?.kind === "error" && <p className="problem">{next.message}</p>}
+            <code className="location" title="Property path">{[...ancestors, row].map(item =>
+                <React.Fragment key={item.path}><wbr />{item.location.slice(item.parent?.location.length)}</React.Fragment>)}</code>
+            <div className="address line">
+                <span className={"tag " + kind}>{kind}</span>
+                <strong>{kind === "inline" ? "Inside " : "Node "}N{owner.number}</strong>
+                <small>{kind === "inline" ? "No separate identity or read."
+                    : kind === "fixed" ? "Immutable version. Loaded on demand."
+                    : owner.list?.kind === "indexed" ? "Visible rows update. Other loaded rows are cached."
+                    : owner.list?.kind === "prepend" ? "Following the newest entries. Older rows are cached."
+                    : offline ? "Live address captured in this snapshot." : "Updates while open."}</small>
+                {row.collection && !owner.list && <small>{row.collection.pages.length} {row.collection.pages.length === 1 ? "page" : "pages"} open. JSON shows page boundaries.</small>}
+                {owner.updates > 0 && <span className="updates">{owner.updates} {owner.updates === 1 ? "update" : "updates"} since opening</span>}
+                <code>{label(owner.ref)}</code>
+            </div>
+            {aliases.length > 0 && <div className="aliases">
+                <small>Same node at</small>
+                {aliases.map(alias => <button key={alias.path} aria-label={`Go to ${alias.location}`}
+                    onClick={() => model.reveal(alias)}><code>{alias.location}</code></button>)}
+            </div>}
+            {row.link?.ref.params && !owner.back && <Parameters key={owner.key} model={model} row={row}
+                error={parameterError} offline={offline} />}
+            {owner.back ? <p><button onClick={() => model.open(row)}>{description(row)}</button></p>
+                : value.kind === "closed" && <p><button onClick={() => model.open(row)}>Load value</button></p>}
+            {value.kind === "loading" && <p role="status">Loading value...</p>}
+            {value.kind === "error" && <p role="alert" className="problem">{value.message}</p>}
+            {value.kind === "stale" && <p role="status" className="notice">Stale: {value.message ?? "Checking cached value..."}</p>}
+            {snap && (raw ? row.collection ? row.collection.pages.map((page, index) =>
+                <React.Fragment key={`${index}:${page.key}`}>
+                    <h3>{owner.list ? "Source snapshot" : "Page"} {index + 1} · N{page.number}</h3><code>{label(page.ref)}</code>
+                    <pre>{JSON.stringify("snapshot" in page.state ? page.state.snapshot : page.state, null, 2)}</pre>
+                </React.Fragment>) : <><h3>Wire snapshot</h3><pre>{JSON.stringify(snap, null, 2)}</pre></> : <>
+                {items.length > 0 ? <dl className="details">{items.map(item =>
+                    <div key={item.path} className="field">
+                        <dt>{item.name}</dt>
+                        <dd>{item.expandable || item.link ? <button className="line follow" onClick={() => model.open(item)}
+                            aria-label={`${item.expanded ? "Show" : "Open"}: ${item.name}`} title={item.location}>
+                            <Chevron /><span>{description(item)}</span>
+                        </button> : <Scalar row={item} />}</dd>
+                    </div>
+                )}</dl> : row.collection ? <p>No items loaded.</p> : row.expandable && !row.expanded
+                    ? <p><button onClick={() => model.open(row)}>Show children</button></p> : <Scalar row={row} />}
+            </>)}
+        </section>;
+    }
+    const messageProps = { log: prop.const<MessageLog>() };
+    const MessageButton = view(messageProps, (reader, { log }) => {
+        const totals = log.totals.read(reader);
+        const visible = log.visible.read(reader);
+        return <button className="message-toggle" aria-expanded={visible}
+            title="Inspect graph sync messages and approximate payload sizes" onClick={() => log.visible.set(!visible, undefined)}>
+            Messages ({totals.sent + totals.received})<span className="wide"> · {formatBytes(totals.sentBytes + totals.receivedBytes)}</span>
+        </button>;
+    });
+    const Payload = React.memo(({ item }: { item: LogEntry }) => <div className="payload">
+        <small>#{item.index} · {item.incoming ? "Received" : "Sent"} · {item.time} UTC · {item.bytes} bytes</small>
+        {item.details.map((detail, i) => <code key={i}>{detail}</code>)}
+        {item.json ? <pre>{JSON.stringify(JSON.parse(item.json), null, 2)}</pre>
+            : <p className="notice">Payload exceeded the {formatBytes(maxLogBytes)} retention limit.</p>}
+    </div>);
+    const Messages = view(messageProps, (reader, { log }) => {
+        if (!log.visible.read(reader)) return null;
+        const stats = log.totals.read(reader);
+        const count = stats.sent + stats.received;
+        const selected = log.selected.read(reader);
+        const page = log.page(log.pageEnd.read(reader) ?? count);
+        const end = page[0]?.index ?? count;
+        const start = page.at(-1)?.index ?? 0;
+        return <section className="messages" aria-label="Graph sync messages">
+            <div className="line message-tools">
+                <strong>Sync messages</strong>
+                <span>Sent {stats.sent} · {formatBytes(stats.sentBytes)}</span>
+                <span>Received {stats.received} · {formatBytes(stats.receivedBytes)}</span>
+                <span className="grow" />
+                {log.retained > messagesPerPage && <>
+                    <small>{start}-{end} of {count}</small>
+                    <button disabled={start <= count - log.retained + 1} onClick={() => log.pageEnd.set(start - 1, undefined)}>Older</button>
+                    <button disabled={end === count} onClick={() => log.pageEnd.set(end + messagesPerPage >= count ? undefined : end + messagesPerPage, undefined)}>Newer</button>
+                </>}
+                <button disabled={!count} onClick={() => log.clear()}>Clear</button>
+                <button onClick={() => log.visible.set(false, undefined)}>Close</button>
+            </div>
+            <small title={`Last ${maxMessages} messages or ${formatBytes(maxLogBytes)} of payloads. Cleared on disconnect.`}>
+                Approx. UTF-8 JSON, excluding transport and Hub headers. In this tab only · {log.retained} of {count} retained.
+            </small>
+            <div className="message-panes">
+                <div className="message-list">
+                    {page.length === 0 && <p className="empty">No sync messages. Local snapshots require no traffic.</p>}
+                    {page.map(item => <button key={item.index} className="line" aria-pressed={item === selected}
+                        onClick={() => log.selected.set(item, undefined)} title={[item.summary, ...item.details].join("\n")}>
+                        <span>#{item.index}</span><span className={item.incoming ? "incoming" : ""}>{item.incoming ? "In" : "Out"}</span>
+                        <span className="grow clip">{item.summary}</span>
+                        <small>{formatBytes(item.bytes)}</small>
+                    </button>)}
+                </div>
+                {selected ? <Payload key={selected.index} item={selected} /> : <p className="empty">
+                    Select a message for its JSON. Watch and Fetch assign slot numbers to paths. Frames update those slots.
+                    ACK confirms a frame; Drop releases a slot.
+                </p>}
+            </div>
+        </section>;
+    });
+
+    const App = viewWithModel(GraphModel, (reader, model) => {
+        const state = model.state.read(reader);
+        switch (state.kind) {
+            case "standalone": case "unbound":
+                return <main className="graph"><div className="message"><h2>LinkRPC Graph Explorer</h2>
+                    <p>Open a graph.vscode-app.json document in VS Code to browse a snapshot or connect to a graph service.</p>
+                    {state.kind === "standalone" && <a href="?fixtures">Browse Component Explorer fixtures</a>}
+                </div></main>;
+            case "loading": case "empty":
+                return <main className="graph"><div className="message" role="status">{state.kind === "loading" ? "Loading graph..." : "No nodes in this snapshot."}</div></main>;
+            case "host-error": case "malformed":
+                return <main className="graph"><div className="message"><h2>{state.kind === "malformed" ? "Invalid graph document" : "Editor connection failed"}</h2>
+                    <pre className="problem" role="alert">{state.message}</pre></div></main>;
+            case "connect": {
+                const spec = state.spec;
+                const input = React.createRef<HTMLInputElement>();
+                const connect = () => {
+                    const token = input.current?.value ?? "";
+                    if (input.current) input.current.value = "";
+                    void model.connect(spec, token);
+                };
+                return <main className="graph"><section className="message" key={spec.mode === "hub" ? spec.serviceId : spec.endpoint}>
+                    <h2>{spec.title}</h2>
+                    {spec.mode === "hub" ? <>
+                        <p>If VS Code asks for access, allow <code>linkrpc.graph::sync</code> for the service below. Allowing it once covers this connection.</p>
+                        <code>{spec.serviceId}<br />{label(spec.root)}</code>
+                    </> : <>
+                        <p>Connect to this LinkRPC graph only if you trust the endpoint.</p>
+                        <code>{spec.endpoint}<br />{spec.serviceId || "(main service)"} / {label(spec.root)}</code>
+                        <label>Endpoint token<input ref={input} type="password" name="token" autoComplete="off" disabled={state.busy}
+                            onKeyDown={event => { if (event.key === "Enter") connect(); }} /></label>
+                    </>}
+                    {state.error && <p className="problem" role="alert">{state.error}</p>}
+                    {state.busy ? <button type="button" onClick={() => model.disconnect(spec)}>Cancel connection</button>
+                        : <button className="primary" onClick={connect}>{spec.mode === "hub" ? "Connect via Hub" : "Connect"}</button>}
+                </section></main>;
+            }
+            case "ready": break;
+        }
+        const rows = model.rows.read(reader);
+        const filtered = model.filtered.read(reader);
+        const selected = model.selected.read(reader);
+        // Keep keyboard focus on the first newly loaded item, or on the nearest surviving ancestor.
+        const current = rows.find(row => row.path === selected)
+            ?? rows.find(row => row.source && pagePath(row.parent!.path, row.source.key) === selected)
+            ?? rows.reduce((parent, row) => selected.startsWith(row.path + "/") ? row : parent, rows[0]!);
+        const inspected = current.continuation ? current.parent! : current;
+        const opened = new Map<string, Row>();
+        const occurrences = new Map<string, Row[]>();
+        for (const row of rows) if (row.link) {
+            if (row.expanded) opened.set(row.link.key, row);
+            const paths = occurrences.get(row.link.key);
+            if (paths) paths.push(row);
+            else occurrences.set(row.link.key, [row]);
+        }
+        const error = model.parameterError.read(reader);
+        const nodes = new Map<string, Boundary>();
+        for (const row of opened.values()) {
+            for (const page of row.collection?.pages ?? [row.link!]) nodes.set(page.key, page);
+        }
+        const stale = [...nodes.values()].some(link => link.state.kind === "stale");
+        const status = rows[0]?.link?.state.kind;
+        const remote = state.source.kind === "live" ? state.source.spec : undefined;
+        const live = [...nodes.values()].filter(r => r.ref.mode === "live").length;
+        const demand = remote ? model.messages.demand.read(reader) : { live, fixed: nodes.size - live };
+        return <main className="graph">
+            <header className="line">
+                <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+                    <path d="M7 7l10 4M7 17l10-4M6 8v8" /><circle cx="6" cy="5" r="3" /><circle cx="6" cy="19" r="3" /><circle cx="18" cy="12" r="3" />
+                </svg>
+                <h1 className="grow clip">{state.title}</h1>
+                <small className={stale ? "notice" : remote && status === "ready" ? "connected" : ""}>{stale ? "Stale" : !remote ? "Snapshot"
+                    : status === "error" ? "Unavailable" : status === "loading" ? "Loading" : "Streaming"}</small>
+                {remote && <button onClick={() => model.disconnect(remote)}>Disconnect</button>}
+            </header>
+            <div className="split">
+                <Outline model={model} rows={filtered} current={current} query={model.query.read(reader)}
+                    active={opened} occurrences={occurrences} canCollapse={rows.some(row => (row.parent && row.expanded) || (row.collection?.pages.length ?? 0) > 1)} />
+                <Details key={inspected.path} model={model} row={inspected} items={rows.filter(r => r.parent === inspected && !r.continuation)}
+                    raw={model.raw.read(reader)} offline={!remote} occurrences={occurrences}
+                    parameterError={error?.path === inspected.path ? error.message : undefined} />
+            </div>
+            <Messages log={model.messages} />
+            <footer className="line">
+                <span className="grow">{demand.live} live &middot; {demand.fixed} fixed open</span>
+                <span className="wide">linkrpc.graph</span>
+                <span className="wide">{model.readOnly.read(reader) ? "Read-only document" : "Read-only view"}</span>
+                <MessageButton log={model.messages} />
+            </footer>
+        </main>;
+    });
+
+    const element = document.getElementById("root")!;
+    if (globalThis.VSCODE_APP_ENV !== "prod" && globalThis.vscodeAppAdapter?.enableComponentExplorer()) {
+        const { defineFixture, defineFixtureGroup, defineFixtureVariants } = await import("https://esm.sh/@vscode/component-explorer@0.2.1-100?target=es2022");
+        const { ExplorerApp } = await import("https://esm.sh/@vscode/component-explorer@0.2.1-100/viewer?target=es2022");
+        const head: Address = { mode: "live", id: "chat/a" };
+        const tool: Address = { mode: "fixed", id: "result/128" };
+        const history: Address = { mode: "live", id: "turns/a" };
+        const earlier: Address = { mode: "fixed", id: "history/1" };
+        const turn: Address = { mode: "fixed", id: "turn/10" };
+        const content: Address = { mode: "fixed", id: "content/1" };
+        const sample = (stale = false): State => {
+            const values = new Map<string, GraphState>([
+                [keyOf(root), { kind: "ready", snapshot: {
+                    data: { sessions: 10000, running: 100, focused: 20, response: null, tool: null, previous: null },
+                    links: [{ at: ["response"], to: head }, { at: ["tool"], to: tool }, { at: ["previous"], to: { mode: "fixed", id: "missing" } }],
+                } }],
+                [keyOf(head), { kind: stale ? "stale" : "ready", snapshot: {
+                    data: { text: "All checks passed.", output: null, parent: null },
+                    links: [{ at: ["output"], to: tool }, { at: ["parent"], to: root }],
+                } }],
+                [keyOf(tool), { kind: "ready", snapshot: { data: { exitCode: 0, output: "128 tests passed" }, links: [] } }],
+            ]);
+            return { kind: "ready", title: "Agent workspace", root, source: { kind: "snapshot", values } };
+        };
+        const response = childPath("", "response", head);
+        const fixture = (theme: "dark" | "light", initial: State, width = 910, selected = "", traffic = false) => defineFixture({
+            render(container) {
+                const host = document.createElement("div");
+                host.className = `vscode-theme default-${theme}-plus`;
+                host.style.cssText = `width:${width}px;height:610px;background:var(--vscode-editor-background)`;
+                container.appendChild(host);
+                const view = createRoot(host);
+                const log = new MessageLog();
+                if (traffic) {
+                    const paths = new Map([[keyOf(head), "$.response"]]);
+                    const messages: GraphSyncMessage[] = [
+                        { appendText: true, patchJson: true }, { through: 0, add: [{ slot: 1, ref: head }] },
+                        { seq: 1, updates: [{ slot: 1, snapshot: { data: { text: "All checks" }, links: [] },
+                            append: { field: "text", n: 10 } }] },
+                        { through: 1 }, { seq: 2, updates: [[1, 10, 18, " passed."]] }, { through: 2 },
+                        { seq: 3, updates: [{ slot: 1, base: 2, patch: [{ op: "set", path: "/data/status", value: "complete" }] }] },
+                        { through: 3 },
+                    ];
+                    for (const item of messages) log.record(item, paths, "12:00:00.000");
+                    log.visible.set(true, undefined);
+                }
+                view.render(<App connectHost={false} initial={initial} readOnly={true} query="" selected={selected}
+                    expanded={[response]} messages={log} />);
+                return { dispose() { view.unmount(); host.remove(); } };
+            },
+        });
+        const variants = (state: State, width?: number, selected?: string, traffic?: boolean) => defineFixtureVariants({
+            Dark: fixture("dark", state, width, selected, traffic), Light: fixture("light", state, width, selected, traffic),
+        });
+        const hub: Remote = { mode: "hub", title: "Agent workspace", serviceId: "demo/graph", root };
+        function collectionFixture(kind: "indexed" | "prepend", scenario?: "expired" | "gap"): State {
+            const total = 63;
+            const page = (start: number, count: number) => {
+                const keys = Array.from({ length: Math.min(count, total - start) }, (_, i) =>
+                    String(kind === "indexed" ? start + i + 1 : total - start - i));
+                const next = start + keys.length < total ? { ...root, params: { after: keys.at(-1)!, first: count } } : undefined;
+                const snapshot: Snapshot = {
+                    pageKeys: keys, data: {
+                        total, collection: { kind, revision: "demo" }, ...(next && { next: null }),
+                        items: Object.fromEntries(keys.map(key => [key, { title: `${kind === "indexed" ? "Session" : "Turn"} ${key}` }])),
+                    }, links: next ? [{ at: ["next"], to: next }] : [],
+                };
+                const ref = start ? { ...root, params: { after: String(start), first: count } } : root;
+                const items = readGraphPage(snapshot)!.items.map(item => ({ ...item, source: { ref, snapshot } }));
+                return { snapshot, items, next };
+            };
+            const first = page(0, 20);
+            const idle = () => ({ dispose() {} });
+            const session: Session = {
+                cell: () => ({ get: () => ({ kind: "ready", snapshot: first.snapshot }), onChange: idle }),
+                collection() {
+                    let state: GraphCollectionState = { items: first.items, next: first.next, total, loading: false,
+                        gap: scenario === "gap" ? "43" : undefined };
+                    const listeners = new Set<() => void>();
+                    return {
+                        get: () => state, observeRange: idle,
+                        onChange(notify) { listeners.add(notify); return { dispose() { listeners.delete(notify); } }; },
+                        async loadMore(count) {
+                            const { items, next } = page(state.items.length, count);
+                            state = scenario === "expired" ? { ...state, error: "Collection cursor expired" }
+                                : { ...state, items: [...state.items, ...items], next, gap: undefined };
+                            for (const notify of listeners) notify();
+                        },
+                        dispose() { listeners.clear(); },
+                    };
+                },
+                dispose() {},
+            };
+            return { kind: "ready", title: kind === "indexed" ? "Sessions" : "Turns", root,
+                source: { kind: "live", session, spec: hub } };
+        }
+        const search: Address = { mode: "live", id: "search", params: { query: "", archived: false, limit: 20 } };
+        const nextSearch: Address = { ...search, params: { ...search.params, offset: 1 } };
+        const queryFixture = parseDocument({ mode: "snapshot", title: "Search example", root: search, nodes: [
+            { ref: search, snapshot: { pageKeys: ["a"], data: { total: 2, items: { a: "Build" }, next: null },
+                links: [{ at: ["next"], to: nextSearch }] } },
+            { ref: nextSearch, snapshot: { pageKeys: ["b"], data: { items: { b: "Release" } }, links: [] } },
+            { ref: { ...search, params: { limit: 20, archived: false, query: "Build" } },
+                snapshot: { pageKeys: ["a"], data: { total: 1, items: { a: "Build" } }, links: [] } },
+        ] });
+        const pendingPage = (continuation: GraphState): State => ({
+            kind: "ready", title: "Session index", root, source: { kind: "snapshot", values: new Map<string, GraphState>([
+                [keyOf(root), { kind: "ready", snapshot: { pageKeys: ["a"], data: { items: { a: { title: "First session" } }, next: null },
+                    links: [{ at: ["next"], to: earlier }] } }],
+                [keyOf(earlier), continuation],
+            ]) },
+        });
+        const group = defineFixtureGroup({
+            Default: variants(sample()), Compact: variants(sample(), 350, response),
+            Catalog: variants(collectionFixture("indexed")), LogCompact: variants(collectionFixture("prepend"), 350),
+            CursorExpired: variants(collectionFixture("indexed", "expired")),
+            HeadGap: variants(collectionFixture("prepend", "gap")),
+            Query: variants(queryFixture), QueryCompact: variants(queryFixture, 350),
+            Traffic: variants(sample(), 980, response, true),
+            TrafficCompact: variants(sample(), 350, response, true),
+            History: variants(parseDocument({
+                mode: "snapshot", title: "Chat history",
+                expandInline: ["state"],
+                linkLabels: { turns: "All turns, newest first", body: "Tool input and output", data: "Resource content" },
+                nodes: [
+                    { ref: root, snapshot: { data: { response: null }, links: [{ at: ["response"], to: head }] } },
+                    { ref: head, snapshot: { data: { title: "Build preview", turns: null }, links: [{ at: ["turns"], to: history }] } },
+                    { ref: history, snapshot: {
+                        pageKeys: ["10", "9"], data: { total: 3, items: {
+                            "10": { title: "Run the checks", turn: null }, "9": { title: "Fix the build" },
+                        }, next: null },
+                        links: [{ at: ["items", "10", "turn"], to: turn }, { at: ["next"], to: earlier }],
+                    } },
+                    { ref: earlier, snapshot: {
+                        pageKeys: ["2"], data: { items: { "2": { title: "Review the output", result: null } } },
+                        links: [{ at: ["items", "2", "result"], to: tool }],
+                    } },
+                    { ref: turn, snapshot: {
+                        data: { state: { message: { text: "Run the checks" }, responseParts: [
+                            { kind: "markdown", content: { markdown: "Checking the build" } },
+                            { kind: "toolCall", toolCall: { displayName: "Build project", status: "completed", body: null } },
+                        ] } },
+                        links: [{ at: ["state", "responseParts", "1", "toolCall", "body"], to: tool }],
+                    } },
+                    { ref: tool, snapshot: { data: { toolInput: "Run the build", content: [{ type: "resource", data: null }] },
+                        links: [{ at: ["content", "0", "data"], to: content }] } },
+                    { ref: content, snapshot: { data: "Build passed", links: [] } },
+                ],
+            })),
+            PageError: variants(parseDocument({ mode: "snapshot", title: "Broken continuation", nodes: [
+                { ref: root, snapshot: { pageKeys: ["one"], data: { items: { one: "First item" }, next: null },
+                    links: [{ at: ["next"], to: root }] } },
+            ] })),
+            PageLoading: variants(pendingPage({ kind: "loading" })),
+            PageExpired: variants(pendingPage({ kind: "error", message: "Page expired" })),
+            PageStale: variants(pendingPage({ kind: "stale", snapshot: {
+                pageKeys: ["b"], data: { items: { b: { title: "Cached session" } } }, links: [],
+            } })),
+            Nested: variants(parseDocument({ mode: "snapshot", title: "Session index", nodes: [
+                { ref: root, snapshot: {
+                    data: { sessions: { "ahp-session:/12345678-1234-1234-1234-123456789abc": { title: "Build a graph viewer", chat: null } }, ["sessions/chat"]: null },
+                    links: [{ at: ["sessions", "ahp-session:/12345678-1234-1234-1234-123456789abc", "chat"], to: head }, { at: ["sessions/chat"], to: head }],
+                } },
+                { ref: head, snapshot: { data: { text: "Ready.", self: null }, links: [{ at: ["self"], to: head }] } },
+            ] })),
+            Hub: variants({ kind: "connect", spec: hub, busy: false }),
+            HubDenied: variants({ kind: "connect", spec: hub, busy: false, error: "Access to this graph was denied." }),
+            Stale: variants(sample(true), 910, response), Empty: variants({ kind: "empty" }),
+            Loading: variants({ kind: "loading" }), Malformed: variants({ kind: "malformed", message: "Missing root: live:root" }),
+            HostError: variants({ kind: "host-error", message: "The editor connection was closed." }),
+        });
+        new ExplorerApp(element, { loadFixtures: async () => ({ "fixtures/Graph.fixture.tsx": { default: group } }) });
+    } else {
+        createRoot(element).render(<App connectHost={true} initial={{ kind: "loading" }} readOnly={false}
+            query="" selected="" expanded={[]} messages={new MessageLog()} />);
+    }
+</script>
+<script data-vscode-app-unbundled src="https://unpkg.com/@vscode/web-editors@0.0.2-0/standalone-app-adapter.js"></script>
+</body>
+</html>

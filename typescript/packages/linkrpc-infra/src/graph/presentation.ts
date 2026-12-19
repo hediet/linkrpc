@@ -1,7 +1,15 @@
 import { defineInterface, requestType, type JsonValue } from '@hediet/linkrpc';
 import { z } from 'zod';
-import type { GraphRef } from './interfaces';
-import { isGraphRef, standardGraphRuntimeOptions } from './immutableGraph';
+
+/** Display identity only. Edges on the wire are declared by snapshot.links. */
+export type GraphRef = { kind: string; id: string };
+
+export function isGraphRef(value: unknown): value is GraphRef {
+    return !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 2
+        && 'kind' in value && typeof value.kind === 'string' && 'id' in value && typeof value.id === 'string';
+}
+
+const refKey = (ref: GraphRef) => JSON.stringify([ref.kind, ref.id]);
 
 const fieldSchema = z.enum(['label', 'secondary']);
 export const graphPresentationCandidateSchema = z.object({
@@ -29,7 +37,7 @@ export interface GraphPresentation {
 }
 
 /** Additive metadata, deliberately independent of the canonical graph protocol hash. */
-export const graphPresentationInterface = defineInterface({ id: 'linkrpc.graph.presentation.v1' }, {
+export const graphPresentationInterface = defineInterface({ id: 'linkrpc.graph.presentation' }, {
     get: requestType(z.object({}), graphPresentationSchema).withErrors([]),
 });
 
@@ -52,8 +60,10 @@ export function evaluateGraphPresentation(
     ref: GraphRef,
     metadata: GraphPresentation | undefined,
     read: (ref: GraphRef) => { readonly value: JsonValue } | undefined,
-    options: { readonly fields?: readonly GraphPresentationField[]; readonly maxDepth?: number; readonly maxWork?: number } = {},
+    options: { readonly fields?: readonly GraphPresentationField[]; readonly maxDepth?: number; readonly maxWork?: number;
+        readonly isRef?: (value: unknown) => value is GraphRef } = {},
 ): GraphPresentationResult {
+    const isRef = options.isRef ?? isGraphRef;
     const maxDepth = options.maxDepth ?? 32;
     const maxWork = options.maxWork ?? 256;
     for (const [name, value] of Object.entries({ maxDepth, maxWork })) {
@@ -71,7 +81,7 @@ export function evaluateGraphPresentation(
         return true;
     };
     const lookup = (target: GraphRef) => {
-        const key = standardGraphRuntimeOptions.refKey(target);
+        const key = refKey(target);
         dependencies.set(key, target);
         const result = read(target);
         if (result === undefined) { pending.set(key, target); return waiting; }
@@ -92,11 +102,11 @@ export function evaluateGraphPresentation(
                 const seen = new Set<string>();
                 let traversals = depth;
                 const unwrap = (input: JsonValue): JsonValue | typeof waiting | typeof exhausted => {
-                    while (isGraphRef(input)) {
+                    while (isRef(input)) {
                         if (!budget(++traversals)) return exhausted;
-                        const refKey = standardGraphRuntimeOptions.refKey(input);
-                        if (seen.has(refKey)) { limited = true; return exhausted; }
-                        seen.add(refKey);
+                        const key = refKey(input);
+                        if (seen.has(key)) { limited = true; return exhausted; }
+                        seen.add(key);
                         const result = lookup(input);
                         if (result === waiting) return waiting;
                         input = result;
@@ -116,7 +126,7 @@ export function evaluateGraphPresentation(
                 }
                 if (absent) continue;
                 if (candidate.presentation !== undefined) {
-                    if (!isGraphRef(value)) continue;
+                    if (!isRef(value)) continue;
                     const delegated = evaluate(value, candidate.presentation, traversals + 1);
                     if (delegated !== undefined) return delegated;
                 } else {

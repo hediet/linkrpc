@@ -399,8 +399,8 @@ CLI and terminal UI:
 rpc view list
 rpc --endpoint ws://localhost:7700 view targets graph --json
 rpc --endpoint ws://localhost:7700 view open graph --target 'service::' --mode roots --json
-rpc --endpoint ws://localhost:7700 view open graph --target 'service::' --root sessions --params '{}' --json
-rpc --endpoint ws://localhost:7700 view open graph --target 'service::' --root sessions --mode watch --json
+rpc --endpoint ws://localhost:7700 view open graph --target 'service::' --at live:sessions --params '{"first":20}' --json
+rpc --endpoint ws://localhost:7700 view open graph --target 'service::' --at live:stats --mode watch --json
 rpc --endpoint ws://localhost:7700 view open graph --target 'service::' --tui
 ```
 
@@ -416,9 +416,9 @@ not pin schema hashes. The root service reported by the root directory has ID
 For spawned/ephemeral endpoints, discover and open on **one connection**:
 
 ```sh
-rpc view open graph --interface explorer.graph.v1 --root workspace --json --depth 2 \
+rpc view open graph --interface linkrpc.graph --root workspace --json --depth 2 \
   --endpoint-cmd-stdio '<server command>'
-rpc view open graph --interface explorer.graph.v1 --root workspace --tui \
+rpc view open graph --interface linkrpc.graph --root workspace --tui \
   --endpoint-cmd-stdio '<server command>'
 ```
 
@@ -433,9 +433,31 @@ Advertised directory tags allow matching without downloading schemas.
 Absent tags mean no advertised labels: there is no implicit legacy schema scan.
 Interface-ID conditions still match without tags. Listing targets does
 not start watches or load graph data. Opening re-resolves the target and its
-latest schema through the reporting directory, validates the graph template
-contracts and member mappings, and requires compatible roots/object stores.
+latest schema through the reporting directory and checks the
+[`linkrpc.graph`](../linkrpc-infra/README.md#observable-graphs-experimental)
+interface hash before opening a sync stream.
 Tags are untrusted discovery hints, not permissions or proof of capability.
+
+```sh
+# One address, without loading the root or sibling streams
+rpc --endpoint ws://localhost:7700 view open graph --service demo --at live:chat/a --mode watch --json
+# Follow one declared edge, leaving tool bodies and unrelated links closed
+rpc --endpoint ws://localhost:7700 view open graph --service demo --path '/head/@' --json
+rpc --endpoint ws://localhost:7700 view open graph --service demo --at fixed:result/42 --json
+# Watch a parameterized live node on a service that exposes search
+rpc --endpoint ws://localhost:7700 view open graph --service demo --at live:search --params '{"query":"build","limit":10}' --mode watch --json
+# List all rows of a paged collection, directly or through a chat's turns link
+rpc --endpoint ws://localhost:7700 view open graph --service demo --at live:sessions --mode items --json
+rpc --endpoint ws://localhost:7700 view open graph --service demo --at live:chat/a --path '/turns/@' --mode items --json
+```
+
+`--at` accepts `live:id`, `fixed:id` or a bare live ID. With a live `--at`,
+`--params` supplies the query's JSON object. Without `--at`, pass
+`--params '{"mode":"fixed","kind":"tool","id":"42"}'` for a qualified
+address. With neither option the entry point is `live:root`. A path controls
+which links to follow, not which JSON fields to print: `/` loads just the
+starting object, `@` follows a link, `*` matches one child and terminal `**`
+follows the closure. Escape `/` and `~` in keys as `~1` and `~0`.
 
 Graph modes:
 
@@ -446,20 +468,137 @@ Graph modes:
   `$ref` with `$missing`/`$cycle` markers.
 - `--mode watch`: keep the root watch open until Ctrl-C. With `--json`, emit one
   complete materialized value per JSONL line.
+- `--mode items`: follow page continuations in order, without opening
+  links inside rows. `--json` emits one `{key,value}` per JSONL line; a closed
+  link is represented by `$ref` and `$missing`. Start at the collection or
+  use an exact `--path` ending in `@`, without wildcards or `--depth`.
+  `--max-rounds` bounds the walk. A newest-first collection uses its original
+  cut even if new rows arrive. Check the exit status: a cursor can expire
+  after some rows have been printed.
 - `--tui`: explicitly launch the Ink graph browser. There is no automatic
   TTY-dependent mode switch. Multiple roots open a picker; `--root` and
   `--interface` disambiguate. `p` edits JSON parameters, Enter opens a root,
   arrow keys navigate/expand/collapse, `r` returns to roots, and `q` exits.
-  The browser fetches one reference level beyond expanded nodes, so collapsed
-  rows can show their objects' `title` or `name`. This also refreshes collapsed
-  titles when watched roots change. It fetches full objects (which may be large
-  or trigger a deferred load), but does not recursively follow their references.
-  This is a CLI browsing policy, not a graph protocol or preview feature.
+  Expanding creates demand and collapsing releases it. Unopened links
+  are not fetched for labels.
 
 `--depth`, `--path`, `--max-objects`, `--max-bytes`, `--max-rounds`,
 `--timeout-ms`, and `--log-timing` bound or diagnose graph loading. The default
-snapshot depth is 2; TUI loading is demand-driven. `--max-depth` bounds directory
+snapshot depth is 0. `--max-depth` bounds directory
 discovery. Use `view open graph --help` for contribution-specific options.
+
+### VS Code graph viewer
+
+Open [graph.vscode-app.json](./graph.vscode-app.json) in a VS Code App host.
+The read-only sample includes paged sessions and turns, shared references,
+a cycle and a tool result.
+The tree includes every field, array index and linked value along an expanded
+path. Use Up/Down to select without loading, Right to expand, and Left to
+collapse or go to the parent. The filter searches visible names, paths,
+addresses and previews only. Breadcrumbs go up without closing a branch.
+
+A declared collection appears as one list. Use **Load more** at the end of
+the tree branch or in the inspector, or press Enter on the tree's **Load
+more** row. Keys stay in the path across pages, e.g. `$.chat.turns["42"]`.
+Loading a page does not open its rows' linked objects. **JSON** on a row
+shows its containing snapshot, including `pageKeys` and the continuation.
+
+For live collections with independent cursors, choose **Rows to load** in
+the inspector. The default is the initial page size. One click can read
+several capped pages. The viewer caches the rows locally:
+
+- In an indexed list, only the ranges visible in the tree or inspector
+  stay live. Offscreen values can be stale until scrolled into view.
+- A newest-first log keeps a bounded head live. New rows appear above the
+  loaded history without turning every older page into a subscription. If
+  the new head no longer overlaps, the viewer reports the gap and lets you
+  load the older rows instead of downloading all missed pages on reconnect.
+
+Use **Reload list** if a cursor expires. Snapshot documents and producers
+without collection metadata still advance one `next` link per click.
+
+The inspector shows the exact path from `$` and a small boundary hint:
+**inline** fields need no read, **live** values update while open, and
+**fixed** values identify a specific immutable version. Matching `N` badges
+mean the same graph address, not just equal JSON. `N3 ×2` means the tree has
+two paths to that node. Use **Same node at** to jump between them. These
+numbers are local to the visible tree, not persistent IDs or stream slots.
+The paths share a read until the last path closes. Cycles point **Back to**
+the ancestor. Changed fields and appended text are highlighted. **JSON**
+shows the containing snapshot, including its original link positions.
+
+For a link with `params`, the inspector shows **Server query**. Edit the
+parameters and press **Watch** or Enter to replace just that path's watch.
+**Reset** restores the original link. This does not edit the document. In a
+snapshot, **Look up** only consults included values. The tree's filter always
+searches locally; it does not run a query on the server.
+
+Labels prefer local titles, display names, labels and names, then tool names,
+message text, content or a short field summary. Long keys keep their exact
+spelling in the path even when the title comes first. An optional launch
+document property such as `"linkLabels": { "body": "Tool input and output" }`
+describes links by field name without fetching their targets. Use
+`"expandInline": ["state"]` to unfold named inline fields when opening a
+link. This never automatically follows a second link.
+
+**Messages** records Graph sync parameters, outgoing changes (including
+ACKs and dropped slots) and incoming frames. Select an entry to see the
+affected paths, slot numbers, patch bases and JSON. Sizes estimate UTF-8 payload bytes,
+not transport, signing or Hub overhead. Messages can contain private data.
+The tab retains up to 1,000 entries and 8 MiB of payloads; totals cover the
+whole connection since the last **Clear**. Disconnecting clears the trace.
+The standalone source page provides Component Explorer fixtures via `?fixtures`.
+
+For a **Hub service**, place a launch document beside the
+[app](./graph.vscode-app.html), or adjust the relative URL. Choose **Connect via
+Hub** to use the app's managed VS Code identity, separate from the CLI's.
+If prompted, **Allow once** for `linkrpc.graph::sync` on the specified
+service covers the entire stream, including later expansions. Disconnecting
+stops the stream without disconnecting the document editor.
+
+```json
+{
+    "$web-editor.default-url": "./graph.vscode-app.html",
+    "mode": "hub",
+    "serviceId": "example/graph-demo",
+    "root": { "mode": "live", "id": "chat/1" }
+}
+```
+
+Run `node examples/graph-demo.ts` with Node 24 in this package after building
+the workspace, in an environment with a Hub endpoint and a granted service
+namespace. Use the printed service ID in place of `example/graph-demo`.
+The synthetic service publishes 100 chats at 5 fps (one word per frame),
+aggregate stats, and lazy history and tool results. Omit `root` to start at
+the stable workspace.
+Stop the example with Ctrl+C to release the registration.
+
+For a **direct WebSocket** connection instead:
+
+```json
+{
+    "$web-editor.default-url": "./graph.vscode-app.html",
+    "mode": "live",
+    "endpoint": "wss://example.org/rpc",
+    "serviceId": "demo",
+    "root": { "mode": "live", "id": "root" }
+}
+```
+
+The endpoint must be reachable from the viewer, support LinkRPC WebSocket
+initialization, and serve `linkrpc.graph`. Loopback `ws://` also works
+where allowed by the host. Omit `serviceId` for the main service. Check the
+displayed address, enter the endpoint token if needed and choose **Connect**.
+The viewer never stores the token in the document and does not use the CLI's
+Hub identity. A dropped WebSocket keeps verified values marked stale and
+retries with backoff, reattaching the same watches and cache. **Disconnect**
+stops retries and clears the session. For a source checkout, build the CLI and
+its workspace dependencies first: the app bundles `dist/graph-web.js` with
+the same graph client used by the terminal. Keep `dist/graph-web.js` and
+`dist/graph-web.d.ts` alongside the app when copying it to a remote host.
+The packager does not need access to the CLI's `node_modules`.
+
+### Logging view
 
 Logging uses the canonical `linkrpc.logging` interface from
 `@hediet/linkrpc-infra`. Its ID matches older producers even when directory

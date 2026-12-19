@@ -1,50 +1,22 @@
-import { stdout } from "node:process";
-import {
-    createSchemaToZod,
-    interfaceTemplateMemberName,
-    INTERFACE_TEMPLATES_EXTENSION,
-    type JsonValue,
-    type LinkRpcInterfaceSchema,
-    type InterfaceTemplateArgument,
-    type InterfaceTemplatesMetadata,
-} from "@hediet/linkrpc";
-import {
-    IMMUTABLE_GRAPH_INTERFACE_ID,
-    ROOT_WATCH_INTERFACE_ID,
-    validateGraphInterfaceSchema,
-    graphPresentationSchema,
-} from "@hediet/linkrpc-infra/graph";
-import type { DiscoveredListing } from "@hediet/linkrpc/hub/common";
+import { jcsCanonicalize, LinkRpcConnection, type InterfaceTemplateArgument } from "@hediet/linkrpc";
 import type { CliChannel } from "@hediet/linkrpc-client-internal";
+import {
+    graphAddressKey, graphAddressSchema, graphPresentationSchema, graphRoot, GraphSyncClient, mapGraphLinks,
+    type GraphAddress,
+} from "@hediet/linkrpc-infra/graph";
+import { autorun, observableValue, type IReader } from "@vscode/observables";
+import { safeTerminalText } from "../../ui/terminalText";
+import { formatGraphRef, graphLinkPath, GraphObjectCache, graphRefKey, withTimeout, type GraphRef } from "./inspectGraphModel";
 import { GraphTerminal } from "./inspectGraphTerminal";
 import { GraphTimings, type GraphTiming } from "./inspectGraphTiming";
-import {
-    GraphLoader,
-    GraphObjectCache,
-    graphRefKey,
-    parseGraphRef,
-    withTimeout,
-    type GraphBatchFetch,
-    type GraphRef,
-} from "./inspectGraphModel";
-import {
-    GraphExplorerModel,
-    loadGraphDepth,
-    renderGraphJson,
-    renderGraphTree,
-} from "./inspectGraphView";
+import { GraphExplorerModel, renderGraphJson, renderGraphTree } from "./inspectGraphView";
 
 export interface GraphTarget {
     readonly serviceId: string;
     readonly interfaceId: string;
-    readonly hash: string;
-    readonly graphInterfaceId: string;
     readonly root: string;
     readonly watchMethod: string;
-    readonly batchMethod: string;
     readonly paramsArgument: InterfaceTemplateArgument;
-    readonly refArgument: InterfaceTemplateArgument;
-    readonly valueArgument: InterfaceTemplateArgument;
     readonly presentationMethod?: string;
 }
 
@@ -54,13 +26,12 @@ export interface InspectGraphOptions {
     readonly onUpdating?: () => void | Promise<void>;
     readonly logTiming?: boolean;
     readonly onTiming?: (timing: GraphTiming) => void;
-    readonly serviceId?: string;
-    readonly interfaceId?: string;
     readonly root?: string;
     readonly params?: unknown;
     readonly depth?: number;
     readonly path?: string;
     readonly watch?: boolean;
+    readonly items?: boolean;
     readonly json?: boolean;
     readonly maxObjects?: number;
     readonly maxBytes?: number;
@@ -72,361 +43,205 @@ export interface InspectGraphOptions {
     readonly repaint?: (text: string) => void;
 }
 
-export interface GraphDiscovery {
-    readonly targets: readonly GraphTarget[];
-    readonly warnings: readonly string[];
-}
-
-interface GraphRootDescriptor {
-    readonly serviceId: string;
-    readonly interfaceId: string;
-    readonly hash: string;
-    readonly root: string;
-    readonly watchMethod: string;
-    readonly paramsArgument: InterfaceTemplateArgument;
-    readonly refArgument: InterfaceTemplateArgument;
-}
-
-interface GraphStoreDescriptor {
-    readonly serviceId: string;
-    readonly interfaceId: string;
-    readonly hash: string;
-    readonly batchMethod: string;
-    readonly refArgument: InterfaceTemplateArgument;
-    readonly valueArgument: InterfaceTemplateArgument;
-}
-
-export function graphDescriptorsFromSchema(
-    listing: DiscoveredListing,
-    schema: LinkRpcInterfaceSchema,
-): {
-    readonly roots: readonly GraphRootDescriptor[];
-    readonly stores: readonly GraphStoreDescriptor[];
-} {
-    const metadata = schema[INTERFACE_TEMPLATES_EXTENSION] as InterfaceTemplatesMetadata | undefined;
-    if (metadata === undefined) return { roots: [], stores: [] };
-    validateGraphInterfaceSchema(schema);
-    const graphInstances = metadata.instances.filter((instance) =>
-        metadata.templates[instance.template]?.id === IMMUTABLE_GRAPH_INTERFACE_ID);
-    const rootInstances = metadata.instances.filter((instance) =>
-        metadata.templates[instance.template]?.id === ROOT_WATCH_INTERFACE_ID);
-    return {
-        roots: rootInstances.map((root) => ({
-            serviceId: listing.serviceId,
-            interfaceId: listing.interfaceId,
-            hash: listing.hash,
-            root: root.name,
-            watchMethod: wireMethod(listing.serviceId, listing.interfaceId, interfaceTemplateMemberName(root, 'watch')),
-            paramsArgument: requiredArgument(root.arguments, "params", root.name),
-            refArgument: requiredArgument(root.arguments, "ref", root.name),
-        })),
-        stores: graphInstances.map((graph) => ({
-            serviceId: listing.serviceId,
-            interfaceId: listing.interfaceId,
-            hash: listing.hash,
-            batchMethod: wireMethod(listing.serviceId, listing.interfaceId, interfaceTemplateMemberName(graph, 'batchObjGet')),
-            refArgument: requiredArgument(graph.arguments, "ref", graph.name),
-            valueArgument: requiredArgument(graph.arguments, "value", graph.name),
-        })),
-    };
-}
-
-export async function inspectGraphCommand(
-    channel: CliChannel,
-    options: InspectGraphOptions,
-): Promise<string> {
-    const discovery: GraphDiscovery = { targets: options.targets, warnings: [] };
-    const target = selectGraphTarget(discovery.targets, options);
-    if (target === undefined) {
-        return renderGraphTargetList(discovery);
+function parseSelector(path: string): readonly string[] {
+    if (path === "/") return [];
+    if (!path.startsWith("/")) throw new Error(`Graph path "${path}" must start with "/".`);
+    const segments = path.slice(1).split("/").map(segment => {
+        if (/~(?:[^01]|$)/.test(segment)) throw new Error(`Invalid JSON pointer escape in graph path segment "${segment}".`);
+        return segment.replaceAll("~1", "/").replaceAll("~0", "~");
+    });
+    if (segments.includes("**") && segments.indexOf("**") !== segments.length - 1) {
+        throw new Error('Graph closure selector "**" must be the final path segment.');
     }
-    const params = validateSchemaValue(options.params === undefined ? {} : options.params, target.paramsArgument, "root params");
-    const refValidator = schemaValidator(target.refArgument);
-    const valueValidator = schemaValidator(target.valueArgument);
+    return segments;
+}
+
+function follow(selector: readonly string[], at: readonly string[]): readonly string[] | undefined {
+    if (selector[0] === "**") return selector;
+    let i = 0;
+    for (const part of at) {
+        if (selector[i] === "**") return ["**"];
+        if (selector[i] !== "*" && selector[i] !== part) return undefined;
+        i++;
+    }
+    if (selector[i] === "**") return ["**"];
+    if (selector[i] === "@") return selector.slice(i + 1);
+}
+
+export async function inspectGraphCommand(channel: CliChannel, options: InspectGraphOptions): Promise<string> {
+    const targets = options.targets.filter(target => !options.root || target.root === options.root);
+    if (targets.length !== 1) throw new Error("Expected exactly one graph target");
+    const target = targets[0]!;
     const timings = options.onTiming !== undefined || options.logTiming
         ? new GraphTimings(options.onTiming ?? (timing => {
             process.stderr.write(`linkrpc: timing ${JSON.stringify(timing)}\n`);
         }))
         : undefined;
-    const fetch: GraphBatchFetch = async (request, signal) => {
-        const call = channel.sendRequestWithStream(target.batchMethod, {
-            needs: request.needs.map(({ ref, paths }) => ({ ref, paths: [...paths] })),
-            have: request.have.map(item => ({ ...item })),
-            limits: { ...request.limits },
-        });
-        const cancel = (): void => {
-            call.cancel("graph batch cancelled");
-            call.dispose?.();
+    const params = options.params === undefined ? {} : options.params;
+    const start = params !== null && typeof params === "object" && !Array.isArray(params) && !Object.keys(params).length
+        ? graphRoot : graphAddressSchema.strict().parse(params);
+    const selector = options.path === undefined ? undefined : parseSelector(options.path);
+    if (options.items && selector?.some(part => part === "*" || part === "**")) {
+        throw new Error("--mode items needs a path to one collection, without wildcards");
+    }
+    const abort = new AbortController();
+    void options.stop?.then(() => abort.abort());
+    const method = target.presentationMethod;
+    const presentation = options.json || options.items || !method ? undefined
+        : await withTimeout(async signal => {
+            const call = channel.sendRequestWithStream(method, {});
+            const cancel = () => call.cancel("graph presentation cancelled");
+            signal.addEventListener("abort", cancel, { once: true });
+            try { return graphPresentationSchema.parse(await call.result); }
+            finally { signal.removeEventListener("abort", cancel); call.dispose?.(); }
+        }, options.timeoutMs ?? 5_000, "graph presentation", abort.signal);
+    const navigable = !!options.interactive || !!options.onModel;
+    const client = new GraphSyncClient(new LinkRpcConnection(channel), {
+        serviceId: target.serviceId, defaultInterface: target.watchMethod === "sync",
+        maxBatchObjects: options.maxObjects, maxBatchBytes: options.maxBytes,
+    });
+    const refs = new WeakSet<object>();
+    const display = (address: GraphAddress): GraphRef => {
+        const mode = address.params === undefined ? address.mode : "query";
+        const ref = {
+            kind: address.kind === undefined ? mode : `${mode}:${address.kind}`,
+            id: address.params === undefined ? address.id : `${address.id} ${jcsCanonicalize(address.params)}`,
         };
-        signal.addEventListener("abort", cancel, { once: true });
-        try {
-            const result = await call.result;
-            validateBatchPayload(result, refValidator, valueValidator);
-            return result;
-        } finally {
-            signal.removeEventListener("abort", cancel);
-            call.dispose?.();
-        }
+        refs.add(ref);
+        return ref;
     };
-    const cancellation = new AbortController();
-    const loader = new GraphLoader(fetch, new GraphObjectCache(), { ...options, timings, signal: cancellation.signal });
-    const emit = options.emit ?? ((text) => stdout.write(`${text}\n`));
-    const interactive = options.interactive === true;
-    const navigable = interactive || options.onModel !== undefined;
-    let firstOutput = "";
-    let currentModel: GraphExplorerModel | undefined;
-    const terminal = interactive
-        ? new GraphTerminal(`${target.serviceId || "local"} / ${target.interfaceId} / ${target.root}`, JSON.stringify(params), options.repaint, timings)
+    const root = display(start);
+    const expandedPaths = observableValue<ReadonlySet<string>>("expandedPaths", new Set(["$"]));
+    const metadata = presentation && { rules: Object.fromEntries(Object.entries(presentation.rules)
+        .flatMap(([kind, rule]) => ["fixed", "live", "query"].map(mode => [`${mode}:${kind}`, rule]))) };
+    const terminal = options.interactive
+        ? new GraphTerminal(`${target.serviceId || "local"} / ${target.interfaceId}`, JSON.stringify(start), options.repaint, timings)
         : undefined;
-    const stopRequested = terminal !== undefined
-        ? options.stop === undefined ? terminal.result : Promise.race([terminal.result, options.stop])
-        : options.stop;
-    const stop = stopRequested?.then(() => { cancellation.abort(); });
-    try {
-        await watchRoots(channel, target, params as JsonValue, stop, options.timeoutMs ?? 5_000, async ({ version, ref }, call) => {
-            const refresh = async () => {
+    const emit = options.emit ?? (text => process.stdout.write(`${text}\n`));
+    let resolve!: (text: string) => void, reject!: (error: unknown) => void;
+    const result = new Promise<string>((ok, fail) => { resolve = ok; reject = fail; });
+    const finish = () => { abort.abort(); resolve(""); };
+    void options.stop?.then(finish, reject);
+    void terminal?.result.then(finish, reject);
+    const timeout = setTimeout(() => reject(new Error("Timed out waiting for graph data")), options.timeoutMs ?? 5000);
+    let version = 0;
+    let latest: GraphExplorerModel | undefined;
+    let busy = false;
+    let listing: string | undefined;
+
+    async function listItems(ref: GraphAddress, rounds: number) {
+        for await (const page of client.pages(ref, abort.signal)) {
+            timeout.refresh();
+            for (const { key, snapshot } of page.items) {
+                const value = mapGraphLinks(snapshot, to => ({ $ref: formatGraphRef(display(to)), $missing: true }));
+                emit(options.json ? JSON.stringify({ key, value }) : safeTerminalText(`${key}  ${JSON.stringify(value)}`));
+            }
+            if (page.next && options.maxRounds !== undefined && ++rounds >= options.maxRounds) {
+                throw new Error("Graph traversal exceeded --max-rounds");
+            }
+        }
+        return "";
+    }
+
+    // A slow terminal needs the latest projection, not an unbounded queue of old paints.
+    async function paint() {
+        if (busy) return;
+        busy = true;
+        try {
+            while (latest && !abort.signal.aborted) {
+                const model = latest;
+                latest = undefined;
                 await terminal?.beginUpdate();
                 await options.onUpdating?.();
-                cancellation.signal.throwIfAborted();
-                validateWith(refValidator, ref, "root watch ref");
-                if (options.path !== undefined) {
-                    await loader.load([{ ref, paths: [normalizeGraphPath(options.path)] }]);
-                } else {
-                    if (navigable && currentModel !== undefined) await currentModel.prefetchExpanded(ref);
-                    await loadGraphDepth(ref, loader, options.depth ?? (navigable ? 0 : 2));
+                if (abort.signal.aborted) return;
+                version++;
+                if (terminal) await terminal.finishUpdate(model, version, abort.signal);
+                else await options.onModel?.(model, version);
+            }
+        } finally { busy = false; }
+    }
+
+    function project(reader: IReader) {
+        const paths = expandedPaths.read(reader);
+        const keys = new Set<string>();
+        const cache = new GraphObjectCache((value): value is GraphRef =>
+            typeof value === "object" && value !== null && refs.has(value));
+        const visited = new Map<string, number>();
+        let loading = false;
+        let collection: { ref: GraphAddress; depth: number } | undefined;
+        function visit(address: GraphAddress, depth: number, path?: readonly string[], location = "$") {
+            const ref = display(address);
+            const key = graphRefKey(ref);
+            const visitKey = path ? JSON.stringify([key, path]) : key;
+            if ((visited.get(visitKey) ?? Infinity) <= depth) return;
+            visited.set(visitKey, depth);
+            if (depth >= (options.maxRounds ?? 32)) throw new Error("Graph traversal exceeded --max-rounds");
+            if (options.items && !path?.length) {
+                collection = { ref: address, depth };
+                return;
+            }
+            const state = client.observe(address).read(reader);
+            if (state.kind === "error" || (state.kind === "stale" && state.message)) {
+                throw new Error(`${ref.kind}:${ref.id}: ${state.message}`);
+            }
+            if (state.kind !== "ready") { loading = true; return; }
+            if (!cache.has(ref)) cache.put([{ ref, value: mapGraphLinks(state.snapshot, display) }]);
+            if (navigable) {
+                if (!paths.has(location)) return;
+                keys.add(key);
+            }
+            for (const { at, to } of state.snapshot.links) {
+                if (navigable) {
+                    const child = graphLinkPath(location, state.snapshot.data, at);
+                    if (paths.has(child)) visit(to, depth + 1, undefined, child);
+                } else if (path) {
+                    const rest = follow(path, at);
+                    if (rest) visit(to, depth + 1, rest);
+                } else if (depth < (options.depth ?? 0)) {
+                    visit(to, depth + 1);
                 }
-                const presentation = options.json || target.presentationMethod === undefined ? undefined
-                    : await withTimeout(async signal => {
-                        const call = channel.sendRequestWithStream(target.presentationMethod!, {});
-                        const cancel = () => { call.cancel("graph presentation cancelled"); call.dispose?.(); };
-                        signal.addEventListener("abort", cancel, { once: true });
-                        try { return graphPresentationSchema.parse(await call.result); }
-                        finally { signal.removeEventListener("abort", cancel); call.dispose?.(); }
-                    }, options.timeoutMs ?? 5_000, "graph presentation", cancellation.signal);
-                const model = new GraphExplorerModel(ref, loader, navigable ? undefined : options.depth, navigable
-                    ? currentModel === undefined ? undefined : {
-                        selectedKey: currentModel.selectedKey,
-                        expanded: currentModel.expandedKeys,
-                        expandedPaths: currentModel.expandedPaths,
-                    }
-                    : { expanded: new Set(loader.cache.have().map((item) => graphRefKey(item.ref))) }, timings, presentation);
-                await model.loadPresentation();
-                cancellation.signal.throwIfAborted();
-                if (options.onModel !== undefined) {
-                    await options.onModel(model, version);
-                } else if (terminal !== undefined) {
-                    const restore = () => terminal.finishUpdate(model, version, cancellation.signal);
-                    await (timings?.measureAsync("restore", restore, { version }) ?? restore());
-                } else {
-                    const render = () => options.json === true
-                        ? renderGraphJson(ref, loader)
-                        : renderGraphTree(model);
-                    const rendered = timings?.measureSync("output", render, { version }) ?? render();
-                    if (options.watch === true) emit(options.json === true ? JSON.stringify(JSON.parse(rendered)) : rendered);
-                    else firstOutput = rendered;
-                }
-                await call.send({ accept: version });
-                currentModel = model;
-                return interactive || options.watch === true;
-            };
-            return timings?.measureAsync("refresh", refresh, { version }) ?? refresh();
-        });
-    } catch (error) {
-        if (!cancellation.signal.aborted) throw error;
-    } finally {
-        cancellation.abort();
+            }
+        }
+        visit(start, 0, selector);
+        if (options.items) {
+            if (loading) return;
+            if (!collection) throw new Error("No collection at --path; use @ to follow a link");
+            const key = graphAddressKey(collection.ref);
+            if (listing === undefined) {
+                listing = key;
+                void listItems(collection.ref, collection.depth).then(resolve, reject);
+            } else if (listing !== key) throw new Error("Graph collection address changed during pagination");
+            return;
+        }
+        if (!cache.has(root) || (loading && !navigable)) return;
+        clearTimeout(timeout);
+        const loader = { cache, setExpanded: (next: ReadonlySet<string>) => expandedPaths.set(next, undefined) };
+        const model = new GraphExplorerModel(root, loader, undefined, {
+            expanded: navigable ? keys : new Set(cache.keys()),
+            expandedPaths: paths,
+        }, timings, metadata);
+        if (navigable) {
+            latest = model;
+            void paint().catch(reject);
+        } else {
+            const text = options.json ? renderGraphJson(root, loader) : renderGraphTree(model);
+            if (options.watch) emit(options.json ? JSON.stringify(JSON.parse(text)) : text);
+            else resolve(text);
+        }
+    }
+
+    const view = autorun(reader => {
+        try {
+            if (timings) timings.measureSync("project", () => project(reader));
+            else project(reader);
+        } catch (error) { reject(error); }
+    });
+    try { return await result; }
+    finally {
+        abort.abort();
+        clearTimeout(timeout);
+        view.dispose();
+        client.dispose();
         terminal?.dispose();
     }
-    for (const warning of discovery.warnings) {
-        process.stderr.write(`linkrpc: ${warning}\n`);
-    }
-    return firstOutput;
-}
-
-export function selectGraphTarget(
-    targets: readonly GraphTarget[],
-    options: Pick<InspectGraphOptions, "serviceId" | "interfaceId" | "root">,
-): GraphTarget | undefined {
-    if (
-        options.serviceId === undefined
-        && options.interfaceId === undefined
-        && options.root === undefined
-    ) {
-        return undefined;
-    }
-    const matches = targets.filter((target) =>
-        (options.serviceId === undefined || target.serviceId === options.serviceId)
-        && (options.interfaceId === undefined || target.interfaceId === options.interfaceId)
-        && (options.root === undefined || target.root === options.root));
-    if (matches.length === 0) {
-        if (options.serviceId !== undefined || options.interfaceId !== undefined || options.root !== undefined) {
-            throw new Error("No graph root matches the requested service, interface, and root selectors");
-        }
-        return undefined;
-    }
-    if (matches.length > 1) {
-        throw new Error(
-            `Graph selection is ambiguous (${matches.length} roots); specify --service, --interface, and --root`,
-        );
-    }
-    return matches[0];
-}
-
-export function renderGraphTargetList(discovery: GraphDiscovery): string {
-    if (discovery.targets.length === 0) {
-        const suffix = discovery.warnings.length === 0
-            ? ""
-            : `\n${discovery.warnings.map((warning) => `warning: ${warning}`).join("\n")}`;
-        return `No graph-capable reflected interface templates found.${suffix}`;
-    }
-    return [
-        "Available graph roots:",
-        ...discovery.targets.map((target) =>
-            `  ${target.serviceId || "<root>"}::${target.interfaceId} root=${target.root} `
-            + `objects=${target.graphInterfaceId}`),
-        ...discovery.warnings.map((warning) => `warning: ${warning}`),
-    ].join("\n");
-}
-
-interface RootOffer {
-    readonly version: number;
-    readonly ref: GraphRef;
-}
-
-export async function watchRoots(
-    channel: Pick<CliChannel, "sendRequestWithStream">,
-    target: GraphTarget,
-    params: JsonValue,
-    stop: Promise<void> | undefined,
-    timeoutMs: number,
-    onOffer: (
-        offer: RootOffer,
-        call: ReturnType<CliChannel["sendRequestWithStream"]>,
-    ) => Promise<boolean>,
-): Promise<void> {
-    let queue = Promise.resolve(true);
-    let received = false;
-    let resolveFirst!: () => void;
-    let rejectFirst!: (error: unknown) => void;
-    const first = new Promise<void>((resolve, reject) => {
-        resolveFirst = resolve;
-        rejectFirst = reject;
-    });
-    let fail!: (error: unknown) => void;
-    const failed = new Promise<never>((_resolve, reject) => { fail = reject; });
-    const timer = setTimeout(() => {
-        if (!received) fail(new Error(`Graph root watch produced no root within ${timeoutMs}ms`));
-    }, timeoutMs);
-    let call!: ReturnType<CliChannel["sendRequestWithStream"]>;
-    call = channel.sendRequestWithStream(target.watchMethod, params, {
-        onStreamMessage: (payload) => {
-            queue = queue.then(async (keepWatching) => {
-                if (!keepWatching) return false;
-                const offer = parseRootOffer(payload);
-                received = true;
-                const keep = await onOffer(offer, call);
-                resolveFirst();
-                return keep;
-            }).catch((error: unknown) => {
-                rejectFirst(error);
-                fail(error);
-                return false;
-            });
-        },
-    });
-    const stopped = stop?.then(() => "stop" as const);
-    try {
-        const outcome = await Promise.race([
-            first.then(() => "first" as const),
-            call.result.then(() => "result" as const),
-            failed,
-            ...(stopped === undefined ? [] : [stopped]),
-        ]);
-        if (outcome === "result" && !received) {
-            throw new Error("Graph root watch ended before offering a root");
-        }
-        if (outcome === "first" && await queue) {
-            await Promise.race([call.result, failed, ...(stopped === undefined ? [] : [stopped])]);
-        }
-        await queue;
-    } finally {
-        clearTimeout(timer);
-        call.cancel("graph explorer finished");
-        call.dispose?.();
-    }
-}
-
-function validateBatchPayload(
-    value: JsonValue,
-    refValidator: ReturnType<typeof schemaValidator>,
-    valueValidator: ReturnType<typeof schemaValidator>,
-): void {
-    if (value === null || Array.isArray(value) || typeof value !== "object") {
-        throw new Error("graph batch result must be an object");
-    }
-    if (!Array.isArray(value.objects)) return;
-    value.objects.forEach((object, index) => {
-        if (object === null || Array.isArray(object) || typeof object !== "object") return;
-        validateWith(refValidator, object.ref, `graph batch objects[${index}].ref`);
-        validateWith(valueValidator, object.value, `graph batch objects[${index}].value`);
-    });
-}
-
-function schemaValidator(argument: InterfaceTemplateArgument) {
-    return createSchemaToZod(argument.components?.schemas ?? {}).toZod(argument.schema);
-}
-
-function validateSchemaValue(
-    value: unknown,
-    argument: InterfaceTemplateArgument,
-    location: string,
-): unknown {
-    const validator = schemaValidator(argument);
-    validateWith(validator, value, location);
-    return value;
-}
-
-function validateWith(
-    validator: ReturnType<typeof schemaValidator>,
-    value: unknown,
-    location: string,
-): void {
-    const result = validator.safeParse(value);
-    if (!result.success) {
-        throw new Error(`${location} does not match its reflected schema: ${result.error.message}`);
-    }
-}
-
-function parseRootOffer(value: JsonValue): RootOffer {
-    if (value === null || Array.isArray(value) || typeof value !== "object") {
-        throw new Error("root watch event must be an object");
-    }
-    if (typeof value.version !== "number" || !Number.isSafeInteger(value.version)) {
-        throw new Error("root watch event.version must be a safe integer");
-    }
-    return { version: value.version, ref: parseGraphRef(value.ref, "root watch event.ref") };
-}
-
-function requiredArgument(
-    args: Readonly<Record<string, InterfaceTemplateArgument>>,
-    name: string,
-    instance: string,
-): InterfaceTemplateArgument {
-    const argument = args[name];
-    if (argument === undefined) {
-        throw new Error(`Graph template instance "${instance}" is missing schema argument "${name}"`);
-    }
-    return argument;
-}
-
-function wireMethod(serviceId: string, interfaceId: string, member: string): string {
-    return serviceId.length === 0
-        ? `${interfaceId}::${member}`
-        : `${serviceId}::${interfaceId}::${member}`;
-}
-
-function normalizeGraphPath(path: string): string {
-    if (path === "/") return path;
-    if (!path.startsWith("/")) throw new Error("--path must be a JSON pointer beginning with '/'");
-    return path;
 }

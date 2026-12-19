@@ -53,4 +53,25 @@ export default defineConfig([{
     },
     deps: { alwaysBundle: ['cross-spawn', 'jsonc-parser'] },
     outputOptions: { chunkFileNames: 'chunks/daemon-[name]-[hash].js' },
+}, {
+    // The VS Code app packager can import local ESM but not bare workspace packages.
+    entry: { 'graph-web': 'src/infra/graph/web.ts' },
+    format: 'esm',
+    platform: 'browser',
+    target: 'es2022',
+    clean: false,
+    dts: true,
+    outExtensions: () => ({ js: '.js', dts: '.d.ts' }),
+    // Preview captures the .d.ts beside the JS, too. Never make the remote
+    // editor walk node_modules; share the app's pinned Zod types instead.
+    deps: {
+        alwaysBundle: [/.*/],
+        dts: { alwaysBundle: [/^@hediet\/linkrpc(?:$|-infra\/)/, 'zod/mini'] },
+        onlyImport: [/^https:/],
+    },
+    treeshake: { moduleSideEffects: [{ external: true, sideEffects: false }] },
+    outputOptions: {
+        codeSplitting: false,
+        paths: { zod: 'https://esm.sh/zod@4.4.3?target=es2022' },
+    },
 }]);

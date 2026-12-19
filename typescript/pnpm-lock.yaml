@@ -165,7 +165,7 @@ importers:
         specifier: ^18.3.1
         version: 18.3.1
       zod:
-        specifier: ^4.4.3
+        specifier: 4.4.3
         version: 4.4.3
     devDependencies:
       '@hediet/linkrpc-client-internal':
@@ -181,8 +181,8 @@ importers:
         specifier: ^18.3.0
         version: 18.3.31
       '@vscode/observables':
-        specifier: 0.1.1-0
-        version: 0.1.1-0
+        specifier: 0.1.1-24
+        version: 0.1.1-24
       tsdown:
         specifier: ^0.22.3
         version: 0.22.14(tsx@4.22.4)(typescript@6.0.3)

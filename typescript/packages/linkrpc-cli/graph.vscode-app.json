@@ -1,0 +1,107 @@
+{
+    "$web-editor.default-url": "./graph.vscode-app.html",
+    "title": "Agent workspace (sample)",
+    "mode": "snapshot",
+    "linkLabels": {
+        "stats": "Session counts",
+        "sessions": "All sessions",
+        "chat": "Default chat",
+        "activeTurn": "Streaming turn",
+        "turns": "All turns, newest first",
+        "turn": "Turn details",
+        "tool": "Test output"
+    },
+    "nodes": [
+        {
+            "ref": { "mode": "live", "id": "root" },
+            "snapshot": {
+                "data": { "stats": null, "sessions": null, "chat": null, "tool": null },
+                "links": [
+                    { "at": ["stats"], "to": { "mode": "live", "id": "stats" } },
+                    { "at": ["sessions"], "to": { "mode": "live", "id": "sessions" } },
+                    { "at": ["chat"], "to": { "mode": "live", "id": "chat/a" } },
+                    { "at": ["tool"], "to": { "mode": "fixed", "id": "result/128" } }
+                ]
+            }
+        },
+        {
+            "ref": { "mode": "live", "id": "stats" },
+            "snapshot": { "data": { "sessions": 3, "running": 1, "waitingForInput": 0 }, "links": [] }
+        },
+        {
+            "ref": { "mode": "live", "id": "sessions" },
+            "snapshot": {
+                "pageKeys": ["a", "b"],
+                "data": { "collection": { "kind": "indexed", "revision": "catalog" }, "total": 3, "items": {
+                    "a": { "title": "Build preview", "chat": null },
+                    "b": { "title": "Check the deployment" }
+                }, "next": null },
+                "links": [
+                    { "at": ["items", "a", "chat"], "to": { "mode": "live", "id": "chat/a" } },
+                    { "at": ["next"], "to": { "mode": "live", "id": "sessions", "params": { "after": "catalog:2", "first": 2 } } }
+                ]
+            }
+        },
+        {
+            "ref": { "mode": "live", "id": "sessions", "params": { "after": "catalog:2", "first": 2 } },
+            "snapshot": {
+                "pageKeys": ["c"],
+                "data": { "collection": { "kind": "indexed", "revision": "catalog" }, "total": 3,
+                    "items": { "c": { "title": "Review the changes" } } },
+                "links": []
+            }
+        },
+        {
+            "ref": { "mode": "live", "id": "chat/a" },
+            "snapshot": {
+                "data": { "title": "Build preview", "activeTurn": null, "turns": null, "workspace": null },
+                "links": [
+                    { "at": ["activeTurn"], "to": { "mode": "live", "id": "turn/42" } },
+                    { "at": ["turns"], "to": { "mode": "live", "id": "turns/a" } },
+                    { "at": ["workspace"], "to": { "mode": "live", "id": "root" } }
+                ]
+            }
+        },
+        {
+            "ref": { "mode": "live", "id": "turns/a" },
+            "snapshot": {
+                "pageKeys": ["42", "41"],
+                "data": { "collection": { "kind": "prepend", "revision": "history" }, "total": 3, "items": {
+                    "42": { "title": "Run the tests", "status": "active", "turn": null },
+                    "41": { "title": "Check the build", "status": "complete", "turn": null }
+                }, "next": null },
+                "links": [
+                    { "at": ["items", "42", "turn"], "to": { "mode": "live", "id": "turn/42" } },
+                    { "at": ["items", "41", "turn"], "to": { "mode": "fixed", "id": "turn/41" } },
+                    { "at": ["next"], "to": { "mode": "live", "id": "turns/a", "params": { "after": "history:41", "first": 2 } } }
+                ]
+            }
+        },
+        {
+            "ref": { "mode": "live", "id": "turns/a", "params": { "after": "history:41", "first": 2 } },
+            "snapshot": {
+                "pageKeys": ["40"],
+                "data": { "collection": { "kind": "prepend", "revision": "history" },
+                    "items": { "40": { "title": "Plan the change", "status": "complete", "turn": null } } },
+                "links": [{ "at": ["items", "40", "turn"], "to": { "mode": "fixed", "id": "turn/40" } }]
+            }
+        },
+        {
+            "ref": { "mode": "live", "id": "turn/42" },
+            "snapshot": { "data": { "text": "All checks passed.", "tool": null },
+                "links": [{ "at": ["tool"], "to": { "mode": "fixed", "id": "result/128" } }] }
+        },
+        {
+            "ref": { "mode": "fixed", "id": "turn/41" },
+            "snapshot": { "data": { "text": "The build succeeded." }, "links": [] }
+        },
+        {
+            "ref": { "mode": "fixed", "id": "turn/40" },
+            "snapshot": { "data": { "text": "First build the project, then run the tests." }, "links": [] }
+        },
+        {
+            "ref": { "mode": "fixed", "id": "result/128" },
+            "snapshot": { "data": { "exitCode": 0, "output": "128 tests passed" }, "links": [] }
+        }
+    ]
+}

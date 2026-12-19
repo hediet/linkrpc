@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import type { JsonValue } from '@hediet/linkrpc';
-import { applyJsonDocumentEdits, parseJsonPointer } from './index';
+import { applyJsonDocumentEdits, diffJsonDocument, parseJsonPointer } from './index';
 
 describe('JSON document edits', () => {
+    it('round-trips escaped keys, growing and shrinking arrays, and literal JSON property names within budget', () => {
+        const before = { 'a/b': { '~': [1, { message: 'ab' }, false] }, items: [], remove: true };
+        const after = { 'a/b': { '~': [1, { message: 'abc' }] }, items: [{ id: 5 }], ['__proto__']: 'ordinary data' };
+        const edits = diffJsonDocument(before, after, 8)!;
+        expect(edits).toContainEqual({ op: 'append', path: '/a~1b/~0/1/message', value: 'c' });
+        expect(applyJsonDocumentEdits(before, edits)).toEqual(after);
+        expect(diffJsonDocument(before, after, 2)).toBeUndefined();
+        expect(diffJsonDocument(before, structuredClone(before), 0)).toEqual([]);
+    });
+
     it('applies set, remove, append, splice, and insert operations', () => {
         const document: JsonValue = {
             text: 'hello',

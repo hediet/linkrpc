@@ -1,23 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { Command } from "commander";
-import { z } from "zod";
-import { defineInterface, type JsonValue } from "@hediet/linkrpc";
-import { GraphObjects, GraphRoot, graphRefSchema } from "@hediet/linkrpc-infra/graph";
+import type { JsonValue } from "@hediet/linkrpc";
+import { graphSyncInterface as definition } from "@hediet/linkrpc-infra/graph";
 import type { CliChannel } from "@hediet/linkrpc-client-internal";
 import { graphView, resolveGraphRoots } from "../infra/graph/contribution";
 import { discoverViewTargets, resolveViewSelection, resolveViewTarget } from "../views/discovery";
 import { interfaceTarget, matchesTarget } from "../views/types";
 import { registerViewCommands, viewList } from "./view";
 import { withStaticHubReflection } from "./staticHubReflection";
-
-const objects = GraphObjects({ ref: graphRefSchema, value: z.unknown() as z.ZodType<JsonValue> });
-const root = GraphRoot({ params: z.object({}), ref: graphRefSchema });
-const definition = defineInterface({ id: "test.custom", tags: ["linkrpc.graph"] }, {
-    fetch: objects.members.batchObjGet, watch: root.members.watch,
-}, { templates: {
-    objects: objects.mapMembers({ batchObjGet: "fetch" }),
-    sessions: root.mapMembers({ watch: "watch" }),
-} });
 
 function fixture({ defaultRoot = false, tags = ["linkrpc.graph"], serviceId = "worker" } = {}) {
     const methods: string[] = [];
@@ -39,17 +29,19 @@ function fixture({ defaultRoot = false, tags = ["linkrpc.graph"], serviceId = "w
                 result: channel.sendRequest(method, value), send() {}, cancel() {}, ping: async () => {},
             };
             methods.push(method); params.push(value);
-            if (method.endsWith("watch") || method.endsWith("watch2")) {
-                queueMicrotask(() => options?.onStreamMessage?.({ version: 1, ref: { kind: "node", id: "root" } }));
+            if (method.endsWith("sync")) {
                 return {
-                    result: new Promise<JsonValue>(() => {}), send() {}, ping: async () => {},
+                    result: new Promise<JsonValue>(() => {}), ping: async () => {},
+                    send(message) {
+                        if (message && typeof message === "object" && "add" in message) {
+                            queueMicrotask(() => options?.onStreamMessage?.({ seq: 1, updates: [
+                                { slot: 1, snapshot: { data: { title: "hello" }, links: [] } },
+                            ] }));
+                        }
+                    },
                     cancel() { cancellations.push(method); },
                 };
             }
-            if (method.endsWith("fetch")) return {
-                result: Promise.resolve({ objects: [{ ref: { kind: "node", id: "root" }, value: { title: "hello" } }], missing: [], complete: true }),
-                send() {}, cancel() {}, ping: async () => {},
-            };
             throw new Error(`Unexpected stream ${method}`);
         },
         close() {},
@@ -66,7 +58,7 @@ describe("compiled-in views", () => {
         registerViewCommands(command, connect, text => output.push(text));
         await command.parseAsync([
             "view", "open", "graph", "--interface", definition.info.id,
-            "--root", "sessions", "--json", "--depth", "2",
+            "--root", "workspace", "--json", "--depth", "2",
         ], { from: "user" });
         expect(connect).toHaveBeenCalledOnce();
         expect(f.methods.filter(method => method === "hubrpc.directory::list")).toHaveLength(1);
@@ -78,7 +70,7 @@ describe("compiled-in views", () => {
         const context = await resolveViewSelection(f.channel, graphView, { interface: definition.info.id });
         expect(context.target.kind).toBe("interface");
         expect(context.interfaces[0]?.isDefault).toBe(true);
-        expect(resolveGraphRoots(context)[0]?.watchMethod).toBe("watch");
+        expect(resolveGraphRoots(context)[0]?.watchMethod).toBe("sync");
     });
 
     it("requires unique selectors, supports service narrowing, and rejects missing selection", async () => {
@@ -116,7 +108,7 @@ describe("compiled-in views", () => {
         const result = await discoverViewTargets(f.channel, graphView);
         expect(result.targets.map(target => target.kind).sort()).toEqual(["interface", "service"]);
         expect(f.methods).toEqual(["hubrpc.directory::list", "hubrpc.defaults::get"]);
-        expect(result.targets.find(target => target.kind === "interface")!.id).toBe("interface:worker::test.custom:qualified");
+        expect(result.targets.find(target => target.kind === "interface")!.id).toBe("interface:worker::linkrpc.graph:qualified");
         expect(result.targets.find(target => target.kind === "service")!.id).toBe("service:worker:");
     });
 
@@ -137,12 +129,12 @@ describe("compiled-in views", () => {
         const f = fixture();
         const context = await resolveViewTarget(f.channel, graphView, "service:worker:");
         const roots = resolveGraphRoots(context);
-        expect(roots[0]!.watchMethod).toBe("worker::test.custom::watch");
+        expect(roots[0]!.watchMethod).toBe("worker::linkrpc.graph::sync");
         const schemaParams = f.params[f.methods.findIndex(method => method.includes("schemas"))] as Record<string, unknown>;
         expect(schemaParams.hash).toBe(definition.schemaHash);
         const snapshot = await graphView.open(context, { json: true });
         expect(JSON.parse(snapshot)).toBeDefined();
-        expect(f.cancellations).toEqual(["worker::test.custom::watch"]);
+        expect(f.cancellations).toEqual(["worker::linkrpc.graph::sync"]);
     });
 
     it("supports root service/default interface with bare invocation", async () => {
@@ -152,10 +144,10 @@ describe("compiled-in views", () => {
         const context = await resolveViewTarget(f.channel, graphView, "service::");
         expect(context.target.kind).toBe("service");
         expect(context.interfaces).toHaveLength(1);
-        expect(resolveGraphRoots(context)[0]!.watchMethod).toBe("watch");
+        expect(resolveGraphRoots(context)[0]!.watchMethod).toBe("sync");
         await graphView.open(context, { json: true });
-        expect(f.methods).toContain("watch");
-        expect(f.methods).toContain("fetch");
+        expect(f.methods).toContain("sync");
+        expect(f.methods.filter(method => method === "sync")).toHaveLength(1);
     });
 
     it("lists root schemas without starting any graph call", async () => {
@@ -163,7 +155,7 @@ describe("compiled-in views", () => {
         const context = await resolveViewTarget(f.channel, graphView, "service:worker:");
         const count = f.methods.length;
         const rows = JSON.parse(await graphView.open(context, { mode: "roots", json: true }));
-        expect(rows[0].root).toBe("sessions");
+        expect(rows[0].root).toBe("workspace");
         expect(f.methods).toHaveLength(count);
     });
 
@@ -172,31 +164,14 @@ describe("compiled-in views", () => {
         const context = await resolveViewTarget(f.channel, graphView, "service:worker:");
         const count = f.methods.length;
         await expect(graphView.open(context, { params: "not json" })).rejects.toThrow("--params");
-        await expect(graphView.open(context, { params: "null" })).rejects.toThrow("root params");
+        await expect(graphView.open(context, { params: "null" })).rejects.toThrow(/object/);
         await expect(graphView.open({
-            ...context, interfaces: context.interfaces.map(item => ({ ...item, schema: { ...item.schema, "x-interface-templates": undefined } })),
+            ...context, interfaces: context.interfaces.map(item => ({ ...item, interfaceId: "unrelated" })),
         }, {})).rejects.toThrow("no compatible graph roots");
+        await expect(graphView.open({
+            ...context, interfaces: context.interfaces.map(item => ({ ...item, schema: { ...item.schema, hash: "different" } })),
+        }, {})).rejects.toThrow("Unsupported graph schema");
         expect(f.methods).toHaveLength(count);
-    });
-
-    it("reports ambiguous roots and resolves a root by exact name", async () => {
-        const f = fixture();
-        const context = await resolveViewTarget(f.channel, graphView, "service:worker:");
-        const multiple = defineInterface(definition.info, {
-            ...definition.members, watch2: root.members.watch,
-        }, { templates: {
-            objects: objects.mapMembers({ batchObjGet: "fetch" }),
-            sessions: root.mapMembers({ watch: "watch" }),
-            other: root.mapMembers({ watch: "watch2" }),
-        } });
-        const two = {
-            ...context,
-            interfaces: [{ ...context.interfaces[0]!, schema: multiple.toSchema() }],
-        };
-        await expect(graphView.open(two, {})).rejects.toThrow("ambiguous");
-        expect(JSON.parse(await graphView.open(two, { mode: "roots", json: true }))).toHaveLength(2);
-        await graphView.open(two, { root: "other", json: true });
-        expect(f.methods).toContain("worker::test.custom::watch2");
     });
 
     it("watch emits independently parseable JSONL and cancels its root stream", async () => {
@@ -257,7 +232,7 @@ describe("compiled-in views", () => {
             target: "service:worker:", interface: "other",
         })).rejects.toThrow("--target does not match --interface");
         await expect(resolveViewSelection(f.channel, graphView, {
-            target: "interface:worker::test.custom:qualified", interface: "other",
+            target: "interface:worker::linkrpc.graph:qualified", interface: "other",
         })).rejects.toThrow("--target does not match --interface");
         await expect(resolveViewSelection(f.channel, graphView, {
             target: "service:worker:", service: "other",
@@ -294,7 +269,7 @@ describe("compiled-in views", () => {
         expect(discovery.targets.map(target => target.id)).toContain("service:worker:catalog");
         const context = await resolveViewTarget(f.channel, graphView, "service:worker:catalog");
         expect(f.methods).toContain("catalog::hubrpc.schemas::get");
-        expect(resolveGraphRoots(context)[0]!.watchMethod).toBe("worker::test.custom::watch");
+        expect(resolveGraphRoots(context)[0]!.watchMethod).toBe("worker::linkrpc.graph::sync");
     });
 
     it("uses a static schema profile for discovery while forwarding graph calls", async () => {
@@ -307,6 +282,6 @@ describe("compiled-in views", () => {
         const context = await resolveViewTarget(channel, graphView, "service::");
         expect(f.methods).toEqual([]);
         await graphView.open(context, { json: true });
-        expect(f.methods).toEqual(["watch", "fetch"]);
+        expect(f.methods).toEqual(["sync"]);
     });
 });
