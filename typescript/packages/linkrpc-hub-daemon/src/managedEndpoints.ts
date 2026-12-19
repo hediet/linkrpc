@@ -87,7 +87,10 @@ export class ManagedEndpoints {
             return;
         }
         const live = parsed.filter(({ definition }) => !expired(definition));
-        if (live.length !== parsed.length) writePrivateJson(this._options.file, live);
+        if (live.length !== parsed.length) {
+            try { writePrivateJson(this._options.file, live); }
+            catch (error) { this._options.host.log('managed', `failed to prune expired endpoints: ${error}`); }
+        }
         for (const { definition, desired } of live) {
             await this._restoreEntrySafe(definition, desired && definition.restart !== 'never');
         }
@@ -191,7 +194,7 @@ export class ManagedEndpoints {
                 ...runtime,
                 name: displayName,
                 source: 'managed' as const,
-                managed: { namespace, id, persistent, expiresAtMs },
+                managed: { namespace, id, instanceId: entry.instanceId, persistent, expiresAtMs },
             };
         });
     }
@@ -453,9 +456,12 @@ export class ManagedEndpoints {
         this._options.onDidChange?.();
     }
 
-    private _get(address: EndpointAddress): Entry {
+    private _get(address: EndpointAddress & { expectedInstanceId?: string }): Entry {
         const entry = this._entries.get(key(address));
         if (!entry) throw new Error(`Endpoint "${address.id}" not found in ${address.namespace}`);
+        if (address.expectedInstanceId !== undefined && entry.instanceId !== address.expectedInstanceId) {
+            throw new Error(`Endpoint "${address.id}" has been replaced`);
+        }
         return entry;
     }
 

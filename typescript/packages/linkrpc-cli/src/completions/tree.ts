@@ -344,6 +344,12 @@ const SHARED_COMMANDS: readonly SubcommandDef[] = [
 
 const HUB_ONLY_COMMANDS: readonly SubcommandDef[] = [
     {
+        name: 'share',
+        description: 'Publish this Hub from a timed managed service.',
+        positionals: [],
+        options: [{ name: '--connection', takesValue: true, valueType: 'free' }],
+    },
+    {
         name: 'services',
         description: 'Manage daemon-owned processes and connections.',
         positionals: [],

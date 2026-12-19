@@ -11,7 +11,7 @@ import { DaemonLog } from './daemonLog';
 import { readEndpointDiscovery, writePrivateJson, type EndpointDiscovery } from './discovery';
 import { type DaemonStatus, hubDaemonManagementInterface } from './managementInterface';
 import { packageVersion } from './packageInfo';
-import { HubHome } from './paths';
+import { HubHome, LINKRPC_HUB_HOME_VAR } from './paths';
 import { SingleInstanceLock } from './singleInstance';
 import { type ServiceHost, ServiceSupervisor } from './supervisor';
 import { ConnectionSupervisor } from './connectionSupervisor';
@@ -81,6 +81,7 @@ export class HubDaemon {
     private readonly _endpointRegistrations = new Map<LinkRpcConnection, { dispose(): void } | undefined>();
     private _managementLink: { dispose(): void } | undefined;
     private _hub: RunningHub | undefined;
+    private _hubInfo: Pick<DaemonStatus['hub'], 'serviceId' | 'requiresSignedCapabilities'> = {};
     private _hubKey: string | undefined;
     private readonly _callLog: CallLog;
     private _callLogAttachment: { dispose(): void } | undefined;
@@ -136,6 +137,7 @@ export class HubDaemon {
             config: { revision: this._appliedRevision, appliedAt: this._appliedAt, error: this._configError },
             hub: {
                 startedAt: this._hubStartedAt,
+                ...this._hubInfo,
                 listeners: this._hub?.listeners.map(({ type, address }) => ({ type, address })) ?? [],
                 error: this._hubError,
             },
@@ -280,6 +282,11 @@ export class HubDaemon {
             this._hub = undefined;
             fs.rmSync(this.home.discoveryFile, { force: true });
             this._hubKey = hubKey;
+            const checks = config.hub.forwardChecking;
+            this._hubInfo = {
+                serviceId: config.hub.hubServiceId,
+                requiresSignedCapabilities: checks === true || !!(checks && checks.verifySignatures && checks.requireCapability),
+            };
             this._appPath = config.localEndpoint.path ?? this.home.defaultAppEndpoint;
             try {
                 this._hub = await this._startHub(config);
@@ -317,10 +324,10 @@ export class HubDaemon {
         await Promise.all(removed.map(name => this._removeService(name)));
         // New services are added synchronously, so lookups see them from here on.
         this._restartingHub = false;
-        await Promise.all(Object.entries(config.services).map(([name, service]) => this._applyService(name, service, config.hub)));
+        await Promise.all(Object.entries(config.services).map(([name, service]) => this._applyService(name, service)));
     }
 
-    private async _applyService(name: string, service: ManagedService, config: HubConfig): Promise<void> {
+    private async _applyService(name: string, service: ManagedService): Promise<void> {
         const existing = this._services.get(name);
         if (existing) {
             const change = classifyServiceChange(existing.service, service);
@@ -334,11 +341,8 @@ export class HubDaemon {
         } else {
             this._log.line(`[${name}] added`);
         }
-        const checks = config.forwardChecking;
-        const protectedHub = checks === true || (checks && checks.verifySignatures && checks.requireCapability);
         const supervisor = service.endpoint !== undefined
-            ? new ConnectionSupervisor(name, service, this._serviceHost, () => this._changed(),
-                protectedHub && this._hub ? { hub: this._hub, prefix: config.hubServiceId } : undefined)
+            ? new ConnectionSupervisor(name, service, this._serviceHost, () => this._changed())
             : new ServiceSupervisor(name, service, this._serviceHost, () => this._changed());
         this._services.set(name, supervisor);
         this._changed();
@@ -392,7 +396,7 @@ export class HubDaemon {
         descriptor: ParticipantDescriptor,
     ) {
         if (!this._hub) throw new Error('the hub is not running');
-        return this._hub.openParticipantSocket({
+        const socket = await this._hub.openParticipantSocket({
             path: this.home.allocEndpoint(`service-${name}`),
             provision: {
                 grantedServiceId: service.serviceId,
@@ -401,6 +405,8 @@ export class HubDaemon {
             descriptor,
             onConnectionCountChanged,
         });
+        if (!this.home.customDir) return socket;
+        return { ...socket, env: { ...socket.env, [LINKRPC_HUB_HOME_VAR]: path.resolve(this.home.customDir) } };
     }
 
     private async _startManagementServer(): Promise<void> {
@@ -425,11 +431,11 @@ export class HubDaemon {
         connection.register(hubDaemonManagementInterface, {
             getStatus: () => this.status(),
             watchStatus: async (_params, _ctx, stream) => {
-                await stream.send(this.status());
                 const subscription = this.onDidChangeStatus(() => {
                     stream.send(this.status()).catch(() => { /* the watcher went away */ });
                 });
                 try {
+                    await stream.send(this.status());
                     await new Promise<void>(resolve => {
                         if (stream.signal.aborted) resolve();
                         else stream.signal.addEventListener('abort', () => resolve(), { once: true });
@@ -451,12 +457,6 @@ export class HubDaemon {
             },
             restartService: async ({ name }) => {
                 await this.restartService(name);
-                return {};
-            },
-            setUplinkSharing: ({ name, action }) => {
-                const service = this._service(name);
-                if (!(service instanceof ConnectionSupervisor)) throw new Error(`'${name}' is not a Hub connection`);
-                service.setSharing(action);
                 return {};
             },
             getServiceLogs: ({ name, limit }) => ({

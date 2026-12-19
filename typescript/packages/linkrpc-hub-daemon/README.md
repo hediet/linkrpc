@@ -49,7 +49,8 @@ milliseconds). `configure` can change the deadline without restarting the
 endpoint. Expiry stops and removes even a persistent, restarting endpoint.
 The deadline is reported by `list`, `watch` and `watchStatus`. A timed
 process is never left running during a daemon handover. Timed ephemeral
-endpoints also end when replacing the Hub.
+endpoints also end when replacing the Hub. Pass `expectedInstanceId` to
+`stop` or `configure` to avoid acting on a replacement at the same address.
 
 The management interface embeds the
 [`linkrpc.console.v1`](../linkrpc-infra/README.md#process-consoles-linkrpcconsole)
@@ -200,15 +201,17 @@ policy reconnects.
 
 ### Sharing this Hub temporarily
 
-For a configured Hub socket or WebSocket connection with `forwardChecking`
-requiring signatures and capabilities, Studio can publish this Hub's
-`hubServiceId` and its descendants for one hour. Sharing is off by default.
-The private management method `setUplinkSharing` takes the connection `name`
-and `action` (`start`, `extend` by one hour, or `stop`). It is not served on
-the routed daemon service. `watchStatus` reports pending approval or reconnect,
-the deadline, and sharing errors separately from connection health.
+To publish this Hub's `hubServiceId` and descendants temporarily, run a
+nonpersistent process with a deadline. The named service must be a configured
+Hub socket or WebSocket and `forwardChecking` must require both signatures
+and capabilities. Sharing is off by default.
 
-The daemon opens a second connection to the same endpoint. It requests local
+```sh
+linkrpc hub services run --id share-cloud --detach --ttl 1h -- linkrpc hub share --connection cloud
+linkrpc hub services stop --id share-cloud
+```
+
+The `share` process opens a second connection to the same endpoint. It requests local
 approval for `<remoteHub>::hubServiceIdRegistry::registerServiceId` with
 `requestedPrefix` restricted to the local Hub ID, then sends the signed claim
 on that second connection. The remote Hub must trust the approver. The second
@@ -216,12 +219,15 @@ connection imports no routes. It publishes only the local subtree and relays
 the original caller's signed requests; callers still need their own grants.
 Nested Hubs can reach the subtree via their default route to the remote Hub.
 
-Closing Studio leaves sharing running. Stop or expiry closes just the second
-connection, withdrawing its route and ending calls on it. The daemon checks
-the deadline locally, including on wake and reconnect. A disconnected Hub may
-show a stale route until it detects the disconnect. Automatic reconnects may
-need fresh approval and never reset the clock. Disabling or restarting the
-configured service or daemon clears sharing; the config is never edited.
+Studio launches the same worker via `linkrpc-hub-daemon share`. Like any
+detached process, it outlives its client. Its console reports `pending` during
+approval or reconnect and `active` only after registration. `configure` can
+extend its deadline without replacing it. Stop or expiry terminates the process,
+withdrawing its route and ending calls on it. The worker checks the deadline
+before relaying traffic, including on wake. A disconnected Hub may show a stale
+route until it detects the disconnect. Automatic reconnects may need fresh
+approval and never reset the clock. Disabling or restarting the configured
+service or daemon clears sharing; the config is never edited.
 
 ### Application endpoint
 

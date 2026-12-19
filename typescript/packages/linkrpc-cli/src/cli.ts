@@ -356,6 +356,14 @@ export async function main(
         }
     });
 
+    if (profile === 'hub') program.command('share')
+        .description('Publish this Hub temporarily. Run as a managed service with services run --ttl <duration>.')
+        .requiredOption('--connection <name>', 'configured Hub connection')
+        .action(async (opts: { connection: string }) => {
+            const { shareHub } = await import('@hediet/linkrpc-hub-daemon');
+            await shareHub(opts.connection);
+        });
+
     if (profile === 'hub') registerServices(program, {
         detachKeys,
         attachCommand: id => {
@@ -2434,6 +2442,7 @@ function commandUsesEndpoint(commandPath: string, options: Record<string, unknow
         || commandPath === '_complete'
         || commandPath === '_connection-broker'
         || commandPath === 'serve'
+        || commandPath === 'share'
         || commandPath === 'logout'
     );
 }

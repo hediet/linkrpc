@@ -11,6 +11,7 @@ import { queryDaemonStatus, startDaemon, stopDaemon } from './control';
 import { HubDaemon } from './daemon';
 import type { DaemonStatus } from './managementInterface';
 import { HubHome } from './paths';
+import { shareHub } from './share';
 import { AlreadyRunningError } from './singleInstance';
 import { bridgeStdioToLocalHub } from './stdioBridge';
 import { runWithKeepAlive } from './watchdog';
@@ -111,6 +112,11 @@ program.command('reload')
         const status = await management.reloadConfig({});
         console.log(status.config.error ? `The config is invalid: ${status.config.error}` : 'Config applied.');
     }));
+
+program.command('share')
+    .description('publish this Hub through a configured connection as a timed managed process')
+    .requiredOption('--connection <name>', 'configured Hub connection')
+    .action((opts: { connection: string }) => shareHub(opts.connection, home()));
 
 program.command('bridge-stdio')
     .description('pipe newline-delimited JSON-RPC on stdin/stdout (no handshake) to the running hub')

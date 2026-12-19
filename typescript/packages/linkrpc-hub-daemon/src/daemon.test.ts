@@ -10,10 +10,11 @@ import { HubConfigSchema, runHub } from '@hediet/linkrpc-hub';
 import { createApprovalClient } from '@hediet/linkrpc-infra/approval';
 import { loggingInterface } from '@hediet/linkrpc-infra/logging';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type CallRecord, connectToHubManagement, connectToLocalHub, type DaemonStatus, type ServiceStatus } from './client';
+import { type CallRecord, connectToHubManagement, connectToLocalHub, type DaemonStatus, type HubManagementConnection, processSource, type ServiceStatus } from './client';
 import { HubDaemon } from './daemon';
 import { cliScript } from './packageInfo';
 import { HubHome } from './paths';
+import { shareablePrefix, watchSharing } from './share';
 import { AlreadyRunningError } from './singleInstance';
 import { bridgeStdioToLocalHub } from './stdioBridge';
 // @ts-expect-error -- plain ESM test fixture without declarations
@@ -176,7 +177,7 @@ describe('HubDaemon', () => {
                 command: { argv: [process.execPath, cliScript(), '--home', innerDir, 'bridge-stdio'] },
             });
             writeConfig({ services: { vm: { endpoint: bridge, serviceId: 'hub/vm', managedIdentity: false } } });
-            expect((await running('vm')).sharing).toBeUndefined();
+            expect(shareablePrefix(daemon!.status(), await running('vm'))).toBeUndefined();
             const hub = await connectToLocalHub({ home });
             try {
                 const vm = hub.connection.service('hub/vm/a').get(echoInterface);
@@ -207,6 +208,16 @@ describe('HubDaemon', () => {
             fs.rmSync(innerDir, { recursive: true, force: true });
         }
     });
+
+    const share = { namespace: 'test', id: 'share-uplink' };
+    const worker = () => serviceStatus(share.id);
+    const hour = 3_600_000;
+    function launchShare(control: HubManagementConnection, args: string[] = []) {
+        return control.endpoints.create({
+            ...share, persistent: false, restart: 'never', expiresAtMs: Date.now() + hour,
+            source: processSource.parse({ kind: 'process', command: [process.execPath, ...args, cliScript(), 'share', '--connection', 'uplink'] }),
+        });
+    }
 
     it('shares only the local subtree with a nested Hub over a separate protected connection', async () => {
         const root = await createMemoryPrincipal();
@@ -252,21 +263,22 @@ describe('HubDaemon', () => {
         const socket = await child.openParticipantSocket({ provision: {} });
         const remote = await connectToHub({ endpoint: socket.path, token: socket.token, principal: reader });
         const control = await connectToHubManagement(home);
-        const sharing = () => serviceStatus('uplink')!.sharing!;
         const list = () => remote.connection.service('machine').get(directoryInterface).list({});
         const connections = () => global.hub.getTopologyGraph('test').links
             .filter(link => link.transport?.type === 'websocket').map(link => link.from.portId);
         try {
             const original = connections();
             expect(original).toHaveLength(1);
-            expect(sharing()).toMatchObject({ prefix: 'machine', state: 'off' });
+            expect(shareablePrefix(daemon!.status(), serviceStatus('uplink')!)).toBe('machine');
+            expect(shareablePrefix(daemon!.status(), serviceStatus('a')!)).toBeUndefined();
             await expect(list()).rejects.toThrow(/no route/);
-            await expect(control.management.setUplinkSharing({ name: 'a', action: 'start' })).rejects.toThrow(/not a Hub connection/);
-            const before = Date.now();
-            await control.management.setUplinkSharing({ name: 'uplink', action: 'start' });
-            const start = sharing().expiresAtMs!;
-            expect(start).toBeGreaterThanOrEqual(before + 3_600_000);
-            expect(start).toBeLessThanOrEqual(Date.now() + 3_600_000);
+            const { expiresAtMs, instanceId } = await launchShare(control);
+            const { pid } = await running(share.id);
+            expect(pid).toBeGreaterThan(0);
+            expect(pid).not.toBe(process.pid);
+            expect(await control.endpoints.list({})).toMatchObject([{
+                ...share, instanceId, sourceKind: 'process', persistent: false, owned: false, expiresAtMs, runtime: { pid },
+            }]);
             const request = await waitFor(async () => {
                 await approver.refresh();
                 return approver.snapshot.get().requests[0];
@@ -277,8 +289,10 @@ describe('HubDaemon', () => {
             }] });
             expect(global.hub.claimedPrefixes()).not.toContain('machine');
             await approver.approve(request.id);
-            await waitFor(() => sharing().state !== 'pending', 'registration');
-            expect(sharing()).toMatchObject({ state: 'active', expiresAtMs: start });
+            await waitFor(() => global.hub.claimedPrefixes().includes('machine'), 'registration');
+            const states: string[] = [];
+            const observed = watchSharing(control.endpoints, share, state => states.push(state));
+            await waitFor(() => states.at(-1) === 'active', 'replayed registration state');
             const both = connections();
             expect(both).toHaveLength(2);
             expect(both).toContain(original[0]);
@@ -306,8 +320,8 @@ describe('HubDaemon', () => {
             });
             expect(ticks).toEqual([0, 1, 2]);
 
-            await control.management.setUplinkSharing({ name: 'uplink', action: 'extend' });
-            expect(sharing()).toMatchObject({ state: 'active', expiresAtMs: start + 3_600_000 });
+            await control.endpoints.configure({ ...share, expiresAtMs: expiresAtMs! + hour });
+            expect(worker()).toMatchObject({ pid, managed: { expiresAtMs: expiresAtMs! + hour, instanceId } });
             expect(connections()).toEqual(both);
             writeConfig({ ...config, services: { ...services, late: service({ ECHO_REFLECTION: '1' }) } });
             await running('late');
@@ -318,12 +332,15 @@ describe('HubDaemon', () => {
             const watch = remote.connection.service('machine').get(directoryInterface).watch({});
             const ended = expect(watch).rejects.toMatchObject({ code: ErrorCode.peerDisconnected });
             await waitFor(() => global.hub.pendingRequests().some(r => r.method === 'machine::hubrpc.directory::watch'), 'reverse stream');
-            await control.management.setUplinkSharing({ name: 'uplink', action: 'stop' });
+            await control.endpoints.stop(share);
+            await observed;
             await ended;
+            expect(worker()).toBeUndefined();
+            expect(() => process.kill(pid!, 0)).toThrow();
             expect(connections()).toEqual(original);
             await expect(list()).rejects.toThrow(/no route/);
             expect(await walk()).not.toContain('machine/a');
-            expect(serviceStatus('uplink')).toMatchObject({ state: 'running', restarts: 0, sharing: { state: 'off' } });
+            expect(serviceStatus('uplink')).toMatchObject({ state: 'running', restarts: 0, connections: 1 });
             await expect(local.connection.service('global').get(directoryInterface).list({})).resolves.toHaveProperty('items');
         } finally {
             control.close();
@@ -371,15 +388,21 @@ describe('HubDaemon', () => {
         const { peer, approver, control, local, dispose } = await startSharingPeer();
         const request = async () => (await approver.requests())[0];
         try {
-            await control.management.setUplinkSharing({ name: 'uplink', action: 'start' });
+            await launchShare(control);
             await waitFor(request, 'pending consent');
-            expect(serviceStatus('uplink')).toMatchObject({ connections: 2, sharing: { state: 'pending' } });
-            await control.management.setUplinkSharing({ name: 'uplink', action: 'stop' });
+            expect(serviceStatus('uplink')?.connections).toBe(1);
+            expect(worker()).toMatchObject({ connections: 1, state: 'running' });
+            await control.endpoints.stop(share);
             await waitFor(async () => !(await request()), 'consent withdrawal');
-            await control.management.setUplinkSharing({ name: 'uplink', action: 'start' });
+            await launchShare(control);
+            const states: string[] = [];
+            const denial = expect(watchSharing(control.endpoints, share, state => states.push(state))).rejects.toThrow(/permission/i);
             await approver.deny((await waitFor(request, 'fresh consent')).id);
-            await waitFor(() => serviceStatus('uplink')!.sharing!.state === 'off', 'denial');
-            expect(serviceStatus('uplink')!.sharing!.error).toMatch(/permission/i);
+            await denial;
+            expect(states).toContain('pending');
+            expect(states).not.toContain('active');
+            expect(worker()).toBeUndefined();
+            expect(await request()).toBeUndefined();
             expect(peer.hub.claimedPrefixes()).not.toContain('machine');
             await expect(local.connection.service('global').get(directoryInterface).list({})).resolves.toHaveProperty('items');
         } finally {
@@ -387,25 +410,43 @@ describe('HubDaemon', () => {
         }
     });
 
-    it('withdraws an idle export after an hour with no management client or incoming calls', async () => {
+    it('withdraws an idle export at its extended deadline after the launching client closes', async () => {
         const { peer, approver, control, dispose } = await startSharingPeer();
         try {
+            const { expiresAtMs } = await launchShare(control);
+            await approver.approve((await waitFor(async () => (await approver.requests())[0], 'consent')).id);
+            await waitFor(() => peer.hub.claimedPrefixes().includes('machine'), 'registration');
             vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], shouldClearNativeTimers: true });
             try {
-                await control.management.setUplinkSharing({ name: 'uplink', action: 'start' });
-                await vi.waitFor(async () => expect(await approver.requests()).toHaveLength(1));
-                await approver.approve((await approver.requests())[0]!.id);
-                await vi.waitFor(() => expect(serviceStatus('uplink')!.sharing!.state).toBe('active'));
+                const extended = expiresAtMs! + hour;
+                await control.endpoints.configure({ ...share, expiresAtMs: extended });
                 control.close();
-                const remaining = serviceStatus('uplink')!.sharing!.expiresAtMs! - Date.now();
-                vi.advanceTimersByTime(remaining - 1);
+                vi.advanceTimersByTime(extended - Date.now() - 1);
                 expect(peer.hub.claimedPrefixes()).toContain('machine');
                 vi.advanceTimersByTime(1);
             } finally {
                 vi.useRealTimers();
             }
-            await waitFor(() => !peer.hub.claimedPrefixes().includes('machine'), 'idle expiry');
-            expect(serviceStatus('uplink')).toMatchObject({ connections: 1, sharing: { state: 'off' } });
+            await waitFor(() => !worker() && !peer.hub.claimedPrefixes().includes('machine'), 'idle expiry');
+            expect(serviceStatus('uplink')).toMatchObject({ connections: 1, state: 'running' });
+        } finally {
+            dispose();
+        }
+    });
+
+    it.each(['restart', 'disable', 'remove'])('ends the export on configured connection %s', async change => {
+        const { peer, approver, control, dispose } = await startSharingPeer();
+        try {
+            await launchShare(control);
+            await approver.approve((await waitFor(async () => (await approver.requests())[0], 'consent')).id);
+            await waitFor(() => peer.hub.claimedPrefixes().includes('machine'), 'registration');
+            if (change === 'restart') await control.management.restartService({ name: 'uplink' });
+            if (change === 'disable') await control.management.setServiceEnabled({ name: 'uplink', enabled: false });
+            if (change === 'remove') {
+                const { text } = await control.management.getConfig({});
+                writeConfig({ ...JSON.parse(text), services: {} });
+            }
+            await waitFor(() => !worker() && !peer.hub.claimedPrefixes().includes('machine'), 'worker shutdown');
         } finally {
             dispose();
         }
@@ -431,44 +472,42 @@ describe('HubDaemon', () => {
         const local = await connectToHub({ endpoint: daemon!.status().endpoint, principal: root });
         const approver = await createApprovalClient({ connection: local.connection, principal: root });
         const control = await connectToHubManagement(home);
-        const sharing = () => serviceStatus('uplink')!.sharing!;
         const request = async () => {
             await approver.refresh();
             return approver.snapshot.get().requests[0];
         };
         const approve = async () => {
             await approver.approve((await waitFor(request, 'claim approval')).id);
-            await waitFor(() => sharing().state !== 'pending', 'signed claim');
-            expect(sharing().state).toBe('active');
+            await waitFor(() => peer.hub.claimedPrefixes().includes('machine'), 'signed claim');
         };
-        const now = Date.now;
-        const clock = vi.spyOn(Date, 'now');
+        // Advance only the child clock: it must refuse the call before any supervisor timer runs.
+        const wake = path.join(dir, 'wake');
+        const clock = `import { existsSync } from 'node:fs'; const now = Date.now;
+            Date.now = () => now() + (existsSync(${JSON.stringify(wake)}) ? ${hour} : 0);`;
         try {
-            await control.management.setUplinkSharing({ name: 'uplink', action: 'start' });
+            const { expiresAtMs } = await launchShare(control, ['--import', 'data:text/javascript,' + encodeURIComponent(clock)]);
             await approve();
-            const deadline = sharing().expiresAtMs;
+            const pid = worker()!.pid;
             peer.dispose();
-            await waitFor(() => serviceStatus('uplink')?.state === 'backoff' && sharing().state === 'pending', 'uplink disconnect');
-            expect(sharing()).toMatchObject({ state: 'pending', expiresAtMs: deadline });
+            await waitFor(() => serviceStatus('uplink')?.state === 'backoff' && worker()?.connections === 0, 'uplink disconnect');
+            expect(worker()).toMatchObject({ pid, managed: { expiresAtMs } });
             peer = await startPeer();
             await running('uplink');
             await approve();
-            expect(sharing().expiresAtMs).toBe(deadline);
-            expect(peer.hub.claimedPrefixes()).toContain('machine');
+            expect(worker()).toMatchObject({ pid, managed: { expiresAtMs } });
 
             const caller = await connectToHub({ endpoint: channel, token: '', principal: root });
             try {
-                clock.mockImplementation(() => now() + 3_600_000);
+                fs.writeFileSync(wake, '');
                 await expect(caller.connection.service('machine').get(directoryInterface).list({}))
                     .rejects.toMatchObject({ code: ErrorCode.peerDisconnected });
             } finally {
                 caller.close();
             }
-            await waitFor(() => sharing().state === 'off' && !peer.hub.claimedPrefixes().includes('machine'), 'expiry on both Hubs');
+            await waitFor(() => !worker() && !peer.hub.claimedPrefixes().includes('machine'), 'expiry on both Hubs');
             expect(serviceStatus('uplink')?.state).toBe('running');
             await expect(local.connection.service('global').get(directoryInterface).list({})).resolves.toHaveProperty('items');
         } finally {
-            clock.mockRestore();
             control.close();
             approver.dispose();
             local.close();

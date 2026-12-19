@@ -3,7 +3,10 @@ import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from '
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createMemoryPrincipal } from '@hediet/linkrpc';
 import { connectToHub } from '@hediet/linkrpc/node';
+import { HubConfigSchema, runHub } from '@hediet/linkrpc-hub';
+import { createApprovalClient } from '@hediet/linkrpc-infra/approval';
 import { decodeConsoleData, type ConsoleServerMessage } from '@hediet/linkrpc-infra/console';
 import { HubHome, readEndpointDiscovery, connectToHubManagement, managedEndpointsInterface } from '@hediet/linkrpc-hub-daemon/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -90,6 +93,48 @@ describe('hub services CLI', { timeout: 120_000 }, () => {
         const configured = JSON.parse(await f.ok(['services', 'configure', '--ttl', '250ms']));
         expect(configured.runtime.pid).toBe(initial.runtime.pid);
         await vi.waitFor(() => expect(() => process.kill(initial.runtime.pid, 0)).toThrow(), { timeout: 10_000 });
+        expect(JSON.parse(await f.ok(['services', 'list']))).toEqual([]);
+    });
+
+    it('requires a deadline for hub share and expires the detached CLI worker during reconnect', async () => {
+        const f = await fixture();
+        const root = await createMemoryPrincipal();
+        const checks = { forwardChecking: true, rootPrincipalIds: [root.id], consentApprover: false };
+        const peer = await runHub({
+            identityStoreDir: path.join(f.root, 'peer'),
+            config: HubConfigSchema.parse({
+                ...checks, hubServiceId: 'peer',
+                listeners: [{ type: 'websocket', port: 0, handlers: [{ token: 'anonymous' }] }],
+            }),
+        });
+        const id = ['--id', 'share-cloud'];
+        const command = ['--', process.execPath, f.cli, 'share', '--connection', 'cloud'];
+        let pid: number;
+        try {
+            await mkdir(f.home.configDir, { recursive: true });
+            await writeFile(f.home.configFile, JSON.stringify({
+                ...checks, hubServiceId: 'local', services: { cloud: { serviceId: 'peer', endpoint: peer.listeners[0]!.address } },
+            }));
+            await f.ok(['services', 'restart']);
+            const unbounded = await f.run(['services', 'run', ...id, ...command]);
+            expect(unbounded.code).not.toBe(0);
+            expect(unbounded.stderr).toContain('services run --ttl');
+            const local = await connectToHub({ endpoint: readEndpointDiscovery(f.home.discoveryFile)!.endpoint, principal: root });
+            cleanup.push(async () => local.close());
+            const approver = await createApprovalClient({ connection: local.connection, principal: root });
+            cleanup.push(async () => approver.dispose());
+            const status = JSON.parse(await f.ok(['services', 'run', ...id, '--detach', '--ttl', '1h', ...command]));
+            pid = status.runtime.pid;
+            expect(pid).toBeGreaterThan(0);
+            expect(peer.hub.claimedPrefixes()).not.toContain('local');
+            await vi.waitFor(async () => expect(await approver.requests()).toHaveLength(1), { timeout: 10_000 });
+            await approver.approve((await approver.requests())[0]!.id);
+            await vi.waitFor(() => expect(peer.hub.claimedPrefixes()).toContain('local'), { timeout: 10_000 });
+        } finally {
+            peer.dispose();
+        }
+        await f.ok(['services', 'configure', ...id, '--ttl', '250ms']);
+        await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 10_000 });
         expect(JSON.parse(await f.ok(['services', 'list']))).toEqual([]);
     });
 

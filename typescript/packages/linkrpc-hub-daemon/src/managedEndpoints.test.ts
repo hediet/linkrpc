@@ -181,6 +181,9 @@ describe('managed endpoint RPC', { timeout: 30_000 }, () => {
         await expect(client.create({ ...defaults, source: processSource() })).rejects.toThrow(/already exists/);
         const replaced = await client.create({ ...defaults, source: processSource(), replace: true });
         expect(replaced.instanceId).not.toBe(persistent.instanceId);
+        const stale = { ...address, expectedInstanceId: persistent.instanceId };
+        await expect(client.stop(stale)).rejects.toThrow(/has been replaced/);
+        await expect(client.configure({ ...stale, expiresAtMs: Date.now() + 60_000 })).rejects.toThrow(/has been replaced/);
         expect(() => process.kill(persistent.runtime.pid!, 0)).toThrow();
         expect(JSON.parse(fs.readFileSync(path.join(f.home.stateDir, 'endpoints.json'), 'utf8'))).toEqual([]);
 
