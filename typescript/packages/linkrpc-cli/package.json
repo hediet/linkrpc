@@ -20,7 +20,9 @@
         "hub": "./dist/hub.js"
     },
     "files": [
-        "dist"
+        "dist",
+        "graph.vscode-app.html",
+        "graph.vscode-app.json"
     ],
     "scripts": {
         "cli": "tsx src/linkrpc.ts",
@@ -51,7 +53,7 @@
         "@hediet/linkrpc-hub-daemon": "workspace:*",
         "@types/node": "^20.0.0",
         "@types/react": "^18.3.0",
-        "@vscode/observables": "0.1.1-0",
+        "@vscode/observables": "0.1.1-24",
         "tsdown": "^0.22.3",
         "tslib": "^2.8.1",
         "tsx": "4.22.4",

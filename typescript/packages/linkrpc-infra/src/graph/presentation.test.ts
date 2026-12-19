@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { JsonValue } from '@hediet/linkrpc';
 import { evaluateGraphPresentation, mergeGraphPresentations, type GraphPresentation } from './presentation';
-import { GraphComposition, LocalGraphSource } from './source';
 
 const part = { kind: 'part', id: 's/part' };
 const tool = { kind: 'tool', id: 's/tool' };
@@ -67,20 +66,10 @@ describe('declarative graph presentation', () => {
         expect(result.label).toBeUndefined();
     });
 
-    it('composes declarations generically and rejects conflicts atomically, including retained kinds', async () => {
-        const first = new LocalGraphSource('a');
-        const second = new LocalGraphSource('b');
-        const a = { root: first.root, store: first.store, presentation: rules };
-        const b = { root: second.root, store: second.store, presentation: rules };
-        const composition = new GraphComposition([{ id: 'a', label: 'A', source: a }]);
-        try {
-            composition.setSources([{ id: 'b', label: 'B', source: b }]);
-            expect(composition.presentation).toEqual(rules);
-            expect(() => composition.setSources([{ id: 'a', label: 'A', source: {
-                ...a, presentation: { rules: { tool: { label: [{ path: ['different'] }] } } },
-            } }])).toThrow(/Conflicting.*tool/);
-            expect(composition.presentation).toEqual(rules);
-            expect(mergeGraphPresentations(rules, rules)).toEqual(rules);
-        } finally { await composition.dispose(); first.dispose(); second.dispose(); }
+    it('composes declarations generically and rejects conflicts', () => {
+        expect(mergeGraphPresentations(rules, rules)).toEqual(rules);
+        expect(() => mergeGraphPresentations(rules, {
+            rules: { tool: { label: [{ path: ['different'] }] } },
+        })).toThrow(/Conflicting.*tool/);
     });
 });

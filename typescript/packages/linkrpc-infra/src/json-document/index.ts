@@ -34,6 +34,50 @@ export const jsonDocumentEditSchema = discriminatedUnion('op', [
 
 export type JsonDocumentEdit = zInfer<typeof jsonDocumentEditSchema>;
 
+/** Diff wire JSON. Stop rather than constructing an unbounded patch for a wholesale replacement. */
+export function diffJsonDocument(before: JsonValue, after: JsonValue, maxEdits: number): JsonDocumentEdit[] | undefined {
+    const edits: JsonDocumentEdit[] = [];
+    const escape = (key: string) => key.replaceAll('~', '~0').replaceAll('/', '~1');
+    function add(edit: JsonDocumentEdit) {
+        edits.push(edit);
+        return edits.length <= maxEdits;
+    }
+    function visit(a: JsonValue, b: JsonValue, path: string): boolean {
+        if (a === b) return true;
+        if (path && typeof a === 'string' && typeof b === 'string' && b.startsWith(a)) {
+            return add({ op: 'append', path, value: b.slice(a.length) });
+        }
+        if (Array.isArray(a) && Array.isArray(b) && (path || a.length === b.length)) {
+            for (let i = 0; i < Math.min(a.length, b.length); i++) {
+                if (!visit(a[i]!, b[i]!, `${path}/${i}`)) return false;
+            }
+            for (let i = a.length - 1; i >= b.length; i--) {
+                if (!add({ op: 'remove', path: `${path}/${i}` })) return false;
+            }
+            for (let i = a.length; i < b.length; i++) {
+                if (!add({ op: 'insert', path, index: -1, value: b[i] })) return false;
+            }
+            return true;
+        }
+        if (isJsonObject(a) && isJsonObject(b)) {
+            for (const key of Object.keys(a)) {
+                if (a[key] !== undefined && (!Object.hasOwn(b, key) || b[key] === undefined)
+                    && !add({ op: 'remove', path: `${path}/${escape(key)}` })) return false;
+            }
+            for (const key of Object.keys(b)) {
+                const value = b[key];
+                const previous = Object.hasOwn(a, key) ? a[key] : undefined;
+                if (value === undefined || previous === value) continue;
+                const child = `${path}/${escape(key)}`;
+                if (previous === undefined ? !add({ op: 'set', path: child, value }) : !visit(previous, value, child)) return false;
+            }
+            return true;
+        }
+        return add({ op: 'set', path, value: b });
+    }
+    return visit(before, after, '') ? edits : undefined;
+}
+
 export type RevisionedDocumentEvent<T> =
     | { readonly type: 'snapshot'; readonly revision: number; readonly document: T; }
     | { readonly type: 'patch'; readonly revision: number; readonly edits: readonly JsonDocumentEdit[]; };
@@ -60,7 +104,7 @@ function resolveParent(root: JsonValue, tokens: readonly string[]): Parent {
         if (Array.isArray(current)) {
             const index = parseArrayIndex(token, current.length, false);
             current = current[index];
-        } else if (isJsonObject(current)) {
+        } else if (isJsonObject(current) && Object.hasOwn(current, token)) {
             current = current[token];
         } else {
             throw new Error(`Cannot descend into non-container at token '${token}'`);
@@ -78,7 +122,7 @@ function readChild(parent: Parent): JsonValue | undefined {
     if (Array.isArray(parent.container)) {
         return parent.container[parseArrayIndex(parent.key, parent.container.length, false)];
     }
-    return parent.container[parent.key];
+    return Object.hasOwn(parent.container, parent.key) ? parent.container[parent.key] : undefined;
 }
 
 function writeChild(parent: Parent, value: JsonValue): void {
@@ -86,7 +130,7 @@ function writeChild(parent: Parent, value: JsonValue): void {
         const index = parseArrayIndex(parent.key, parent.container.length, false);
         parent.container[index] = value;
     } else {
-        parent.container[parent.key] = value;
+        Object.defineProperty(parent.container, parent.key, { value, enumerable: true, writable: true, configurable: true });
     }
 }
 

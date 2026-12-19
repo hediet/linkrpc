@@ -2,7 +2,7 @@ import { stdin, stdout } from "node:process";
 import { describe, expect, it, vi } from "vitest";
 import { GraphTerminal } from "./inspectGraphTerminal";
 import { stripVTControlCharacters } from "node:util";
-import { GraphLoader } from "./inspectGraphModel";
+import { GraphObjectCache } from "./inspectGraphModel";
 import { GraphExplorerModel } from "./inspectGraphView";
 
 vi.mock("node:readline", () => ({ emitKeypressEvents: vi.fn() }));
@@ -24,8 +24,7 @@ vi.mock("node:process", async () => {
 
 describe("graph terminal lifecycle", () => {
     it("toggles immutable object IDs during refresh without fetching or moving selection", async () => {
-        const fetch = vi.fn(async () => ({ objects: [], missing: [], complete: true }));
-        const loader = new GraphLoader(fetch);
+        const loader = { cache: new GraphObjectCache(), setExpanded: vi.fn() };
         const root = { kind: "node", id: "debug-v1" };
         const nextRoot = { kind: "node", id: "debug-v2" };
         loader.cache.put([{ ref: root, value: { a: 1 } }, { ref: nextRoot, value: { a: 2 } }]);
@@ -44,7 +43,7 @@ describe("graph terminal lifecycle", () => {
             expect(frames.at(-1)).toContain("node:debug-v2");
             stdin.emit("keypress", "i", { name: "i" });
             expect(frames.at(-1)).not.toContain("debug-v2");
-            expect(fetch).not.toHaveBeenCalled();
+            expect(loader.setExpanded).not.toHaveBeenCalled();
         } finally {
             terminal.dispose();
         }
@@ -55,15 +54,7 @@ describe("graph terminal lifecycle", () => {
         const nextRoot = { kind: "node", id: "root2" };
         const child = { kind: "node", id: "child" };
         const nextChild = { kind: "node", id: "child2" };
-        let release!: () => void;
-        let started!: () => void;
-        const fetching = new Promise<void>(resolve => { started = resolve; });
-        const pending = new Promise<void>(resolve => { release = resolve; });
-        const loader = new GraphLoader(async () => {
-            started();
-            await pending;
-            return { objects: [{ ref: nextChild, value: { title: "new" } }], missing: [], complete: true };
-        });
+        const loader = { cache: new GraphObjectCache() };
         loader.cache.put([
             { ref: root, value: { child, other: 1 } },
             { ref: child, value: { title: "old" } },
@@ -77,23 +68,19 @@ describe("graph terminal lifecycle", () => {
             terminal.update(first, 1);
             await terminal.beginUpdate();
             const next = new GraphExplorerModel(nextRoot, loader);
-            const updating = terminal.finishUpdate(next, 2);
-            await fetching;
             stdin.emit("keypress", "", { name: "left" });
             stdin.emit("keypress", "", { name: "down" });
             expect(first.selectedKey).toBe("$.other");
-            release();
-            await updating;
+            await terminal.finishUpdate(next, 2);
             expect(next.selectedKey).toBe("$.other");
             expect(next.lines.map(line => line.key)).toEqual(["$", "$.child", "$.other"]);
         } finally {
-            release();
             terminal.dispose();
         }
     });
 
     it("allows navigation during refresh instead of dropping keys", async () => {
-        const loader = new GraphLoader(async () => ({ objects: [], missing: [], complete: true }));
+        const loader = { cache: new GraphObjectCache() };
         const root = { kind: "node", id: "root" };
         loader.cache.put([{ ref: root, value: { a: 1, b: 2 } }]);
         const model = new GraphExplorerModel(root, loader);
@@ -115,10 +102,8 @@ describe("graph terminal lifecycle", () => {
                 ...Array.from({ length: extra }, (_, i) => [`inserted${i}`, i]),
                 ...Array.from({ length: 60 }, (_, i) => [`item${i}`, `${id}-${i}`]),
             ]);
-            const loader = new GraphLoader(async () => ({
-                objects: [{ ref: root, value }], missing: [], complete: true,
-            }));
-            await loader.load([{ ref: root, paths: ["/"] }]);
+            const loader = { cache: new GraphObjectCache() };
+            loader.cache.put([{ ref: root, value }]);
             return new GraphExplorerModel(root, loader, undefined, { selectedKey });
         };
         const frames: string[] = [];

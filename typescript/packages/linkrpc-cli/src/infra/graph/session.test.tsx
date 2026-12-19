@@ -5,7 +5,7 @@ import { render } from "ink";
 import { GraphSession } from "./session";
 import type { InspectGraphOptions, GraphTarget } from "./inspectGraph";
 import { GraphExplorerModel } from "./inspectGraphView";
-import { GraphLoader, GraphObjectCache } from "./inspectGraphModel";
+import { GraphObjectCache } from "./inspectGraphModel";
 import type { ViewOpenContext } from "../../views/types";
 import { dispatchViewKey, formatCommandLegend } from "../../views/commands";
 import { renderGraphScreen } from "./inspectGraphTerminal";
@@ -22,10 +22,8 @@ vi.mock("./inspectGraph", () => ({
 }));
 
 const roots = ["main", "other"].map(root => ({
-    serviceId: "", interfaceId: "test", hash: "hash", graphInterfaceId: "test", root,
-    watchMethod: "watch", batchMethod: "get",
+    serviceId: "", interfaceId: "test", root, watchMethod: "sync",
     paramsArgument: { schema: { type: "object", properties: {} } },
-    refArgument: { schema: true }, valueArgument: { schema: true },
 })) as GraphTarget[];
 const context = { channel: {}, target: { id: "service::" }, interfaces: [] } as unknown as ViewOpenContext;
 const sessions: GraphSession[] = [];
@@ -103,7 +101,7 @@ describe("Ink graph view session", () => {
         const cache = new GraphObjectCache();
         const ref = { kind: "node", id: "root" };
         cache.put([{ ref, value: { title: "hello" } }]);
-        const model = new GraphExplorerModel(ref, new GraphLoader(async () => { throw new Error("Unexpected load"); }, cache));
+        const model = new GraphExplorerModel(ref, { cache });
         await calls[0]!.options.onModel?.(model, 4);
         dispatchViewKey(session, { input: "", name: "down" });
         await settle();
@@ -149,7 +147,7 @@ describe("Ink graph view session", () => {
         const cache = new GraphObjectCache();
         const ref = { kind: "node", id: "root" };
         cache.put([{ ref, value: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`field${i}`, i])) }]);
-        const model = new GraphExplorerModel(ref, new GraphLoader(async () => { throw new Error("Unexpected load"); }, cache));
+        const model = new GraphExplorerModel(ref, { cache });
         await calls[0]!.options.onModel?.(model, 1);
         dispatchViewKey(session, { input: "", name: "pagedown" });
         await settle();
@@ -186,7 +184,7 @@ describe("Ink graph view session", () => {
             { ref: child, value: { title: "Alpha", status: "active", parent: root } },
             { ref: missing, value: { text: "Collapsed message" } },
         ]);
-        const model = new GraphExplorerModel(root, new GraphLoader(async () => { throw new Error("Unexpected load"); }, cache));
+        const model = new GraphExplorerModel(root, { cache });
         model.select(2);
         await model.expandSelected();
         await calls[0]!.options.onModel?.(model, 3);
@@ -225,7 +223,7 @@ describe("Ink graph view session", () => {
             const ref = { kind: "root", id: String(version) };
             cache.put([{ ref, value: { ...prefix ? { inserted: true } : {},
                 ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`row${i}`, i])) } }]);
-            return new GraphExplorerModel(ref, new GraphLoader(async () => { throw new Error("Unexpected load"); }, cache));
+            return new GraphExplorerModel(ref, { cache });
         };
         const original = create(1);
         await calls[0]!.options.onModel?.(original, 1);
@@ -254,7 +252,7 @@ describe("Ink graph view session", () => {
         session.setViewport(10, 27);
         const cache = new GraphObjectCache(), ref = { kind: "node", id: "\x1b[2J" };
         cache.put([{ ref, value: { unicode: "漢字😀".repeat(30), "long-property-name-abcdefgh": 42 } }]);
-        const model = new GraphExplorerModel(ref, new GraphLoader(async () => { throw new Error("Unexpected load"); }, cache));
+        const model = new GraphExplorerModel(ref, { cache });
         await calls[0]!.options.onModel?.(model, 1);
         dispatchViewKey(session, { input: "i" });
         let output = stripVTControlCharacters(await capturePanel(session, 27));
@@ -287,10 +285,10 @@ describe("Ink graph view session", () => {
         ]);
         let finish!: () => void;
         const loading = new Promise<void>(resolve => { finish = resolve; });
-        const model = new GraphExplorerModel(root, new GraphLoader(async () => {
+        const model = new GraphExplorerModel(root, { cache, setExpanded: async () => {
             await loading;
-            return { objects: [{ ref: nested, value: { title: "Nested title" } }], missing: [], complete: true };
-        }, cache));
+            cache.put([{ ref: nested, value: { title: "Nested title" } }]);
+        } });
         model.select(1);
         await calls[0]!.options.onModel?.(model, 1);
         dispatchViewKey(session, { input: "", name: "right" });

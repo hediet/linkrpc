@@ -1,16 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { GraphTimings, type GraphTiming } from "./inspectGraphTiming";
-import { GraphLoader } from "./inspectGraphModel";
 
 describe("graph timing", () => {
     it("records fetch waiting separately from local cache work without payload contents", async () => {
         const records: GraphTiming[] = [];
         const timings = new GraphTimings(record => records.push(record));
-        const loader = new GraphLoader(async ({ needs }) => {
+        const value = await timings.measureAsync("fetch", async () => {
             await new Promise(resolve => setTimeout(resolve, 20));
-            return { objects: needs.map(({ ref }) => ({ ref, value: "private message" })), missing: [], complete: true };
-        }, undefined, { timings });
-        await loader.load([{ ref: { kind: "node", id: "private-id" }, paths: ["/"] }]);
+            return "private message";
+        }, { needs: 1, round: 0 });
+        timings.measureSync("cache", () => ({ value }));
         expect(records.map(record => record.phase)).toEqual(["fetch", "cache"]);
         expect(records[0].wallMs).toBeGreaterThanOrEqual(10);
         expect(records[0].detail).toEqual({ needs: 1, round: 0 });

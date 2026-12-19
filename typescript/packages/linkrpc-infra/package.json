@@ -34,10 +34,6 @@
             "@hediet/source": "./src/graph/index.ts",
             "default": "./dist/graph/index.js"
         },
-        "./graph/source": {
-            "@hediet/source": "./src/graph/source.ts",
-            "default": "./dist/graph/source.js"
-        },
         "./http-export/node": {
             "@hediet/source": "./src/http-export/node.ts",
             "default": "./dist/http-export/node.js"
@@ -143,7 +139,6 @@
             "./compute-node/node": "./dist/compute-node/node.js",
             "./console": "./dist/console/index.js",
             "./graph": "./dist/graph/index.js",
-            "./graph/source": "./dist/graph/source.js",
             "./http-export/node": "./dist/http-export/node.js",
             "./inspection": "./dist/inspection/index.js",
             "./json-document": "./dist/json-document/index.js",

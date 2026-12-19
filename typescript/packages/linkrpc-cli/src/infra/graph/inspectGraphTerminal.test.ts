@@ -1,6 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
-import { GraphLoader } from "./inspectGraphModel";
+import { GraphObjectCache } from "./inspectGraphModel";
 import { GraphExplorerModel } from "./inspectGraphView";
 import { anchorGraphScrollTop, renderGraphScreen } from "./inspectGraphTerminal";
 
@@ -17,11 +17,8 @@ describe("graph terminal screen", () => {
     it("renders a compact tree, live header and keyboard hints without a command prompt", async () => {
         const root = { kind: "list", id: "v1" };
         const child = { kind: "session", id: "alpha" };
-        const loader = new GraphLoader(async () => ({
-            objects: [{ ref: root, value: { sessions: [child], count: 1 } }],
-            missing: [], complete: true,
-        }));
-        await loader.load([{ ref: root, paths: ["/"] }]);
+        const loader = { cache: new GraphObjectCache() };
+        loader.cache.put([{ ref: root, value: { sessions: [child], count: 1 } }]);
         const model = new GraphExplorerModel(root, loader);
         model.select(1);
         const screen = renderGraphScreen(model, {
@@ -42,11 +39,8 @@ describe("graph terminal screen", () => {
 
     it("scrolls to the selection and confines content to the terminal viewport", async () => {
         const root = { kind: "node", id: "root" };
-        const loader = new GraphLoader(async () => ({
-            objects: [{ ref: root, value: Array.from({ length: 30 }, (_, i) => `row ${i}`) }],
-            missing: [], complete: true,
-        }));
-        await loader.load([{ ref: root, paths: ["/"] }]);
+        const loader = { cache: new GraphObjectCache() };
+        loader.cache.put([{ ref: root, value: Array.from({ length: 30 }, (_, i) => `row ${i}`) }]);
         const model = new GraphExplorerModel(root, loader);
         model.select(25);
         const screen = renderGraphScreen(model, {
@@ -61,10 +55,8 @@ describe("graph terminal screen", () => {
 
     it("escapes control characters supplied by a remote graph", async () => {
         const root = { kind: "node", id: "\x1b[2J" };
-        const loader = new GraphLoader(async () => ({
-            objects: [{ ref: root, value: {} }], missing: [], complete: true,
-        }));
-        await loader.load([{ ref: root, paths: ["/"] }]);
+        const loader = { cache: new GraphObjectCache() };
+        loader.cache.put([{ ref: root, value: {} }]);
         const screen = renderGraphScreen(new GraphExplorerModel(root, loader), {
             title: "Demo\nInjected", params: "", columns: 100, rows: 12, scrollTop: 0,
             showObjectIds: true,

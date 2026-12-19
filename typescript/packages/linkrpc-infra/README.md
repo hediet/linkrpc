@@ -167,227 +167,228 @@ registerComputeNode(connection.service('my-hub/compute'));
 Compute nodes grant full shell and file system access as the hosting user.
 Only expose them to trusted principals.
 
-## Immutable graphs (experimental)
+## Observable graphs (experimental)
 
-`@hediet/linkrpc-infra/graph` provides a generic, JSON-valued immutable graph
-protocol and reference runtime. It is an **experimental infrastructure API**,
-not a core LinkRPC module or an application data model. The stable protocol IDs
-are `linkrpc.graph.objects.v1`, `linkrpc.graph.root.v1`, and
-`linkrpc.graph.live.v1`.
+Use `@hediet/linkrpc-infra/graph` for a one-way, partially replicated model.
+`linkrpc.graph` synchronizes **addresses a consumer reads**, not the
+transitive closure of a moving root. LinkRPC's interface hash identifies
+the contract. Producers and readers must upgrade together; there is no
+fallback to the former root-watch and object-store templates.
+A value is ordinary JSON with explicit `GraphLink` edges:
 
-```ts
-import { defineInterface } from '@hediet/linkrpc';
-import { GraphObjects, GraphRoot, graphRefSchema } from '@hediet/linkrpc-infra/graph';
-import { z } from 'zod';
-
-const graph = defineInterface({ id: 'example.graph' }, {
-    objects: GraphObjects({ ref: graphRefSchema, value: z.json() }),
-    root: GraphRoot({ params: z.object({ filter: z.string() }), ref: graphRefSchema }),
-});
-```
-
-These callable templates retain the supplied Zod schema types. Register nested
-handlers (`{ objects: { batchObjGet }, root: { watch } }`) and use nested clients
-(`connection.get(graph).objects.batchObjGet(...)` and `.root.watch(...)`).
-`mapMembers` can override wire member names without changing the nested API.
-`validateGraphInterfaceSchema` checks reflected template contracts and enforces
-at most one object store per containing interface, with every root using the
-same reference schema as that store. Core template authoring remains generic.
-Root templates contribute the first-class `linkrpc.graph` interface tag,
-deduplicated across roots and advertised by directory reflection. View discovery
-can match that tag without fetching schemas; opening a view still validates the
-actual graph contract. Tags are optional hints and do not affect contract hashes.
-
-`@hediet/linkrpc-infra/graph/source` adds observable, Node.js graph sources:
-`LocalGraphSource` interns immutable values in a unique namespace,
-`LazyGraphSource` materializes deferred objects only when fetched, and
-`GraphComposition` references independent source graphs without re-projecting
-their data. Its root is `{ sources: Record<sourceId, { id, label, root }> }`:
-the source id is the plain path segment used to address a source
-(`/sources/<sourceId>/root`), and the value repeats `id` for display and
-compatibility. `setSources` order is preserved for non-integer-like ids; integer-like
-ids are rejected because JavaScript object enumeration would reorder them.
-Compositions retain current roots and explicitly leased historical
-roots, not every published revision. Local sources collect values unreachable
-from their current root and outstanding closure leases after root publication
-or lease release. Historical references must be leased before replacing their
-root; a bare reference is not ownership. Interning metadata is collected with
-values and monotonic IDs are never reassigned. `dispose()` releases a source's
-current root; explicit leases still protect their objects until released.
-Compositions do not dispose independently owned source adapters.
-Known source routes are leased before asynchronous peek/traversal. A current
-composition root whose retention fails is not silently exposed as available:
-`composition.error` reports the failure, and reading or watching that root
-rejects until a successfully retained replacement root is published.
-`registerGraphSource(connection, source, { serviceId })` exposes the
-`linkrpc.graph.v1` interface with `objects` and `workspace` template groups;
-omitting `serviceId` registers at the root. It also exposes
-`linkrpc.graph.retained.v1`, with the same object store and a `root` watch
-parameterized by an immutable reference. These independent leases protect
-acquired objects and their closures when the workspace acknowledgement advances.
-Both contracts, the client, and registration are exported from the browser-safe
-`@hediet/linkrpc-infra/graph` entry. The source entry reexports the same canonical
-`graphInterface` and registration for compatibility. Registration accepts a
-source or an asynchronous source provider, so server initialization can be lazy.
-Dispose both the registration and the owned composition when its server stops.
-
-### Demand-driven shared client
+- Inline fields change together in one immutable snapshot.
+- A `fixed` link names one immutable version. Give a new version a new ID.
+  Use these for pages, files, tool results and other skippable payloads.
+- A `live` link names a changing cell. Updates do not invalidate a parent
+  containing only its address. Keep an activity count separate from a token
+  rate and both separate from individual responses.
 
 ```ts
-import { GraphClient, registerGraphSource } from '@hediet/linkrpc-infra/graph';
+import { GraphSyncClient, ObservableGraph, registerGraphSource } from '@hediet/linkrpc-infra/graph';
+import { autorun, observableValue } from '@vscode/observables';
 
-const registration = registerGraphSource(serverConnection, source);
-const client = new GraphClient(browserConnection);
-// client.root is IObservable<LoadState<GraphRef>>.
-// Acquire only an object needed by a currently rendered view:
-const handle = client.acquire(ref);
-// handle.state is IObservable<LoadState<JsonValue>>.
-// Mount/unmount controls the lifetime; nested references are not prefetched.
-handle.dispose();
+const graph = new ObservableGraph();
+const running = observableValue('running', 100);
+const text = observableValue('text', '');
+const result = graph.fixed('result/42', signal => readToolOutput(42, signal));
+const activity = graph.live('activity', r => ({ running: running.read(r) }));
+const head = graph.live('chat/a', r => ({ text: text.read(r), result }),
+    { field: 'text', epoch: () => 'turn-42' });
+graph.live('root', () => ({ activity, head }));
+const registration = registerGraphSource(serverConnection, graph, { maxUpdatesPerSecond: 3 });
+
+// The client can start at live:root or a bookmarked address.
+const client = new GraphSyncClient(browserConnection);
+const badge = client.observe({ mode: 'live', id: 'activity' });
+const watch = autorun(r => renderBadge(badge.read(r)));
+// No subscription to the root or the chat, no tool reads.
+watch.dispose();
 client.dispose();
 registration.dispose();
 ```
 
-`GraphClient` owns exact-object (`paths: ['/']`) bounded batches, pending-reader
-deduplication, immutable caching, partial-batch continuation, explicit retries,
-root acknowledgements, and acquired-reference retention watches. It never
-fetches a closure or traverses references found in an object. Consumers control
-expansion and viewport demand through `acquire(ref)`/`dispose()`. Structural
-ancestors can stay acquired while their children are displayed. Acquiring a
-cached object exposes its existing ready state synchronously, without an object
-request; consumers should read that state for their first render rather than
-introducing a separate loading placeholder. Releasing the last handle ends its
-server lease, not its local immutable cache lifetime.
+An untracked `get()` alone does not subscribe. Tracked reads of the same
+address share demand. On last release the server stops observing or cancels
+the fixed load. The client exposes `loading`, `ready`, `stale` and `error`;
+ready and stale states carry `{ data, links: [{ at, to }] }` snapshots.
+Each `at` is an array of property names or decimal array indexes pointing to a
+unique `null` placeholder (`[]` means the entire value). `mapGraphLinks` can
+replace these edges for display. JSON that looks like an address is just data.
 
-`client.peekCached(ref)` returns already-ready immutable JSON synchronously, or
-`undefined` for a miss, loading/error entry, or disposed client (`null` is a
-valid cached value). It creates no entry, request, or server lease and does not
-refresh LRU recency. This read-only snapshot can seed an initial render before
-mount acquires its handle, without a second application cache. It is not
-observable or ownership: displayed branches must still be acquired to protect
-descendants, and a snapshot does not prevent subsequent cache eviction.
+For a parameterized watch, share a `GraphQuery` between producer and consumer.
+Return an ordinary link with example parameters to make the query discoverable:
 
-Once an object's JSON is loaded, the client checks whether it contains graph
-references. Ready leaves need no server lease, even on reacquisition or
-reconnection. Acquired branches keep (or reacquire) their retention watch to
-protect descendants that have not been fetched yet. This check does not fetch
-any descendants. Idle cached branches hold no server leases and do not keep
-historical closures alive; reacquiring one whose descendants have expired still
-exposes its cached value and reports the lease failure separately.
+```ts
+import { GraphLink, GraphQuery, ObservableGraph } from '@hediet/linkrpc-infra/graph';
+import { z } from 'zod';
 
-The `GraphReader` interface exposes `root`, `acquire`, and `retry(ref)`, with an
-optional `peekCached(ref)` snapshot method,
-optional `rootError`/`refreshing` observables and optional handle
-`error`/`refreshing` observables so lightweight fixture readers remain valid.
-`LoadState<T>` is `{kind:'loading'}`, `{kind:'ready',value:T}`, or
-`{kind:'error',message:string}`. Root retry and `setConnection(newConnection)`
-preserve ready root and object values, including the stable per-reference
-observable identity. A repeated offer of the same immutable root does not
-invalidate the root observable. Transport/lease failures remain visible through
-`rootError` and handle `error` observables without replacing cached ready values;
-`refreshing` distinguishes pending root/lease refresh. Initial failures still
-appear directly in `LoadState`. `reportConnectionError(error)` lets a transport
-adapter report connection setup failures. There is no automatic reconnect or
-retry loop: the owner supplies the next connection or calls `retryRoot()` /
-`retry(ref)`. Connections remain caller-owned.
-`setConnection(connection, {serviceId})` switches graph services on the same
-reader. Omitting the options preserves the previous service target; explicitly
-passing `{}` resets to the unscoped graph service. This also works when replacing
-the transport or detaching it with `setConnection(undefined)`.
+const search = new GraphQuery('search', z.strictObject({ query: z.string(), limit: z.int().min(1).max(50) }));
+const graph = new ObservableGraph(ref => search.resolve(ref, (reader, { query, limit }) =>
+    titles.read(reader).filter(title => title.includes(query)).slice(0, limit)));
+graph.live('root', () => ({ search: new GraphLink(search.ref({ query: '', limit: 10 })) }));
+const results = client.observe(search.ref({ query: 'build', limit: 10 }));
+```
 
-Client options include `serviceId`, `maxBatchObjects` (32), `maxBatchBytes`
-(1 MiB), `maxCachedObjects` (2048), and `maxCachedBytes` (16 MiB). Both cache
-budgets apply only to idle ready entries, not the active working set:
-temporarily displaying many objects cannot flush previously read objects from
-the idle cache. Releasing a handle refreshes recency, and least-recently-used
-idle objects are evicted when either budget is exceeded. Active entries and
-bounded in-flight batches are exempt until released; once idle they count
-against the budgets. Unacquired loading/error entries are discarded when no
-batch is in flight, so abandoned demand cannot displace ready data and a later
-acquisition can retry a failed read. An evicted object is requested again only
-if acquired again. Missing, forbidden, expired,
-oversized, failed, or non-progressing responses produce explicit errors rather
-than retry storms. The client requires both canonical graph registrations;
-it does not silently fall back to unretained reads on older servers.
-A rejected per-object lease remains an object error but does not block newer
-workspace offers; a still-pending lease delays acknowledgement until it settles.
+Only live addresses take `params`, a JSON object of at most 4,096 characters
+in canonical form. Its contents, not property order, participate in identity.
+Different parameter sets are independent watches; the server validates them
+before running the projection. A query is a read, not a command.
 
-`ImmutableGraphRuntime` traverses an `ImmutableGraphSource` deterministically,
-ancestor-first, deduplicating shared references and cycles. Selectors use JSON
-Pointer escaping (`~0`, `~1`), `/` for the object itself, `*` for JSON children,
-`@` to dereference, and terminal `**` for transitive closure. For example,
-`/children/0/@/**` fetches the root and the selected child's closure, not its
-siblings. Empty `paths` means `/`.
+For an ordered collection, return a `GraphPage` from a live or fixed node.
+Each entry has a stable string key unique within the collection. `next` is
+an ordinary link to another page; omit it at the end. `total` is optional.
 
-`batchObjGet` is a normal request/response operation. Positive safe-integer
-`maxObjects` and `maxBytes` bound returned object rows; bytes are the sum of each
-`{ref,value}` row's UTF-8 JSON encoding, excluding envelope and missing reports.
-These are output budgets, not limits on lookup/retention work. Budget exhaustion
-returns `complete: false`; repeat the request with received rows in
-`have: [{ref, coverage: 'object'}]` to progress. `coverage: 'closure'` suppresses a
-closure only after the source validates it is complete. Lookups are cached within
-one batch, not across requests. Missing, expired, forbidden, and individually
-oversized rows are explicit terminal reports; `complete: true` means traversal
-finished, not that every object was available. An unavailable/oversized object
-stops traversal through that object.
+```ts
+import { GraphPage } from '@hediet/linkrpc-infra/graph';
 
-`InMemoryImmutableGraphStore` clones/freezes JSON values, rejects replacement of
-immutable identities even after expiry, and provides idempotent closure leases.
-Leases share a ref-counted root entry instead of allocating a transitive set for
-every lease. Their reachability is evaluated against currently materialized
-objects, so children loaded after acquiring a lease are also protected.
-`collectGarbage(currentRoots)` reclaims unowned values but preserves identity
-tombstones. Owners that guarantee IDs are never reused may pass `true` as its
-second argument to collect tombstones too; `LocalGraphSource` does so.
-`diagnostics` reports object/identity/retained-root counts for store tests and
-operational inspection; local sources and compositions expose corresponding
-interning/routing/lease counts.
+const earlier = graph.fixed('entries/earlier', () => new GraphPage([['2', { title: 'Earlier' }]]));
+const entries = graph.live('entries', () => new GraphPage(
+    [['10', { title: 'Latest', result }]], { next: earlier, total: 2 }));
 
-Producer caches must not publish an old, unleased reference after reclamation:
-either own a lease while caching it, or regenerate the object/reference on reuse.
-This applies to application caches outside the graph, including deferred-content
-reference caches. `LazyGraphSource` also collects unreachable deferred loaders,
-keeps in-flight loads protected, and exposes `collectGarbage()`, `dispose()`, and
-`diagnostics`. Failed loads can be retried. Local collection notifications let
-the lazy source release loader metadata without triggering I/O. External
-producer-specific caches remain their owner's responsibility.
-The standard `{kind,id}` reference uses collision-free keys; applications must
-namespace IDs across stores. Custom reference schemas use explicit `refKey` and
-`isRef` callbacks. References must be unambiguous within JSON values.
+for await (const { key, snapshot } of client.items(entries.ref, signal)) {
+    renderRow(key, snapshot); // '10', then '2'; the result link stays closed
+}
+```
 
-`RootWatchCoordinator` streams versioned root offers to each watcher as soon as
-they are published; it does not wait for acknowledgements. While a send is in
-flight, later publications coalesce to the newest root. Each watcher retains
-its newest root. A superseded root remains queryable for `supersededGraceMs`
-(default 10 s), and at most `maxSuperseded` (default 8) superseded roots are kept.
-`{accept: version}` is an optional hint: it releases the roots older than
-`version` early. Stale or unknown acknowledgements are ignored.
+The iterator requests the next page only as needed. Breaking out releases
+demand; an `AbortSignal` also cancels an in-progress read. For manual paging,
+use `GraphSyncClient.pages()` or `readGraphPage(snapshot)`. Only explicit
+`pageKeys` on the snapshot give `data.items` its order and list semantics.
+Ordinary JSON with `items` and `next` is not treated as a collection.
+The walk rejects repeated keys, continuation loops and incompatible pages.
+Without collection metadata a change to the observed head also ends the walk.
+Use fixed pages for an export that requires snapshot isolation.
 
-Ordering guarantee: a superseded root is released only after its successor has
-been sent on the same watch. A client therefore always receives the newer root
-before objects that were reachable only from the older root report `expired`.
-On `expired`, clients should read from their newest root rather than retry.
-`watch.cancel()` (or transport closure) releases all watcher leases, including
-leases acquired after cancellation.
-The publisher owns the availability of current/pending roots
-outside those leases. The coordinator remembers current roots per `paramsKey`;
-use a coordinator scoped to the owning service/resource lifetime. A source must
-keep its immutable values and closure-retention contract consistent.
+### Loading and observing a collection
 
-`defineLiveResourceWatchInterface` separately describes mutable live-resource
-events; they are not immutable graph objects or part of closure synchronization.
+`collection()` keeps the loaded prefix on the **client**. Loading rows does
+not keep them live. The producer can cap each page independently of the UI.
+For a viewport that only needs the current rows, observe `window` instead:
 
-Build core and infra before running `pnpm --filter @hediet/linkrpc-infra test:graph`.
-The graph suite exercises source-condition exports, emitted generic declarations,
-published JavaScript exports, and real paired LinkRPC connections with grouped
-registration, nested clients, bounded requests, acknowledgements and cancellation.
+```ts
+const sessions = client.collection({ mode: 'live', id: 'sessions' });
+const window = sessions.window(400, 20);
+const view = autorun(reader => renderRows(window.read(reader)));
+view.dispose();                               // never loaded the first 400 rows
+
+// Alternatively, accumulate a contiguous prefix and refresh selected rows.
+await sessions.ensureLoaded(500);             // up to 500, or the end
+const visible = sessions.observeRange(40, 20); // zero-based rows 40..59
+await sessions.loadMore(25);                  // same live range
+visible.dispose();                            // keep the local rows
+sessions.dispose();                           // release watches and rows
+```
+
+Read `items`, `hasMore` and `state` (including `loading` and `error`) as
+observables. `all(signal)` starts a separate walk from the head, not from
+the end of the loaded prefix. `readOnce(ref, signal)` shares an active
+watch or releases its temporary slot after the first verified answer. For
+random access, `readOnce(graphRange(ref, 400, 20))` reads one indexed page
+without first loading 400 rows.
+
+To opt in, return `new GraphPage(entries, { collection: { kind, revision },
+next, total })` from a live address. Handle a positive `first` and return at
+most that many rows. Put the exclusive, opaque `after` cursor and any query
+filters in the next live link's `params`. The reader can change `first` on
+that link. Resolve cursors and row links independently of earlier page
+subscriptions. Reject expired cursors instead of silently starting over.
+
+- `indexed`: support `offset` for current positional watches. Keep the
+  revision on row edits, change it when membership or ordering changes.
+  `window(offset, count)` follows positions across a reorder. `observeRange`
+  starts within the accumulated prefix; after a reorder it can reread the
+  prefix up to that range, discarding incompatible cached rows. An expired
+  cursor fails explicitly rather than joining different revisions.
+- `prepend`: newest first. Watch only the head; older rows are immutable.
+  Keep the revision and older cursors valid across prepends and sealing.
+  `window(0, count)` keeps only the latest rows. For an accumulated prefix,
+  overlapping heads merge by key. If a new head misses the old first key,
+  the default is to publish the new head immediately and report the old key
+  in `state.gap`. Continue with `loadMore` on demand, or opt into a bounded
+  catch-up with `client.collection(ref, { maxBackfillPages: 2 })`.
+  Truncation or reordering requires a new revision.
+
+Pass `trace: payload => ...` in the client options to inspect the initial
+`sync` parameters, outgoing changes (`through`) and incoming frames (`seq`).
+This observes the shared stream, not individual reads. Treat payloads as
+read-only and potentially sensitive; they contain the graph data but no
+transport or Hub signing metadata.
+
+For large or dynamic models, implement `ObservableGraphSource.resolve` rather
+than preallocating a cell per object. Resolve and authorize each address
+independently, including on a cache hit; read observable dependencies before
+any `await`. `composeObservableGraphs`
+mounts sources below a stable root, qualifying IDs and links with the escaped
+mount name. Pass `reader => hosts.read(reader)` instead of a fixed record for
+discovery: live watches follow arrivals, removals and replacements. Mounts
+and fixed IDs must not be recycled for unrelated data.
+
+### Sync and reconnect
+
+One duplex `sync` call carries fresh, increasing slots in `add`, released
+slots in `drop`, and the highest applied frame in `through`. Each active
+slot gets a snapshot, a cache confirmation, a text suffix, a JSON patch or
+an explicit failure. Fixed slots read once and can retain the version until dropped.
+The server coalesces dirtied slots, not a log of events. It allows 1,024
+slots, four unacknowledged frames and at most 256 updates / 1 MiB per frame.
+`maxBatchObjects` and `maxBatchBytes` can lower those frame limits (minimum
+128 bytes). Oversized values return an error, not a truncated snapshot.
+`maxUpdatesPerSecond` batches live refreshes per call, not per address.
+Invalidations mark a slot dirty instead of rebuilding its value on every
+mutation. The server reads the latest projection when preparing a frame.
+First answers, including page reads, need not wait for the next refresh.
+They still obey frame limits, credit and seal ordering. Omit the rate to
+flush on the next microtask. Frame application is atomic locally, not a
+transaction across independent sources.
+
+The client negotiates `patchJson: true` by default. A live update can carry
+`{ slot, base, patch, append? }`: `base` is the sequence of the last frame
+**for that slot on this stream**. Edits use JSON Pointers relative to the
+snapshot, including `data` and `links`. The server uses a snapshot if no
+base is available, more than 128 edits are needed, or the patch is not
+smaller. It retains at most 8 MiB of serialized base sizes per stream.
+Generic patches do not imply a reconnect log. Pass `{ patchJson: false }`
+to the client to compare against snapshot delivery with text appends.
+
+The optional append codec sends `{ field, n }`, where `n` counts UTF-16 code
+units. The producer's `epoch` is local to the projection. **Within an epoch,
+only append to the specified top-level string.** Start a new epoch on any
+other change, including changed links or a rewrite. The client rejects gaps,
+duplicate active slots and bad patch bases before publishing any part of a frame.
+
+When a live value becomes immutable, its producer can return `sealed: true`
+on the final reading and expose the same value at `sealedGraphAddress(ref)`
+(same ID and kind, now `fixed`). Only unparameterized live addresses can
+seal; never reuse the ID for a different version. The final update can be a
+patch. It precedes parent redirects, so the client can offer the reconstructed
+value on the fixed read. The server still checks access and availability
+before confirming a hit. A cold reader gets the full value on demand.
+
+On disconnect the owner supplies `client.setConnection(nextConnection)`.
+The reader reattaches active addresses with their last verified bases. For
+a live value it offers a SHA-256 hash of canonical `{ snapshot, field? }`
+and, for appendable text, the cached length. The server can confirm a hit
+or send up to 16,384 new code units if the **entire** reconstructed prefix
+(including links and other fields) matches. Otherwise it sends a snapshot.
+This does not require a retained server session or the same projection epoch.
+Idle fixed and appendable values share an LRU (2,048 objects / 16 MiB by
+default). Changing `serviceId` clears the cache and disposes collections.
+Use a new client when the authority, authorization scope or projection
+changes; the cache is in memory only.
+
+To measure actual LinkRPC traffic, build the TypeScript packages and run
+`node --expose-gc test/graphStress.ts` here with Node 24. It compares uncapped
+and 3 Hz delivery over uncompressed loopback WebSockets, excluding setup and
+initial snapshots. It verifies every visible value and zero hidden, tool or
+root reads for 100 staggered 1 Hz producers and 20 followed addresses.
 
 ### Shared declarative presentation
 
-Sources may expose `GraphSource.presentation`, a `GraphPresentation` containing
-per-kind `label` and `secondary` fallback candidates. This is metadata, not a
-replacement for graph values or property names. `registerGraphSource` advertises
-the separate optional `graphPresentationInterface` (`linkrpc.graph.presentation.v1`);
+Pass `{ presentation }` to `registerGraphSource` to advertise a
+`GraphPresentation` containing per-kind `label` and `secondary` fallback
+candidates. This is metadata, not a replacement for graph values or property
+names. Registration exposes a separate optional `graphPresentationInterface`
+(`linkrpc.graph.presentation`);
 its `get({})` request returns the rules without changing the graph protocol hash.
 Old servers without this interface remain valid graph sources.
 
@@ -422,11 +423,10 @@ fetches itself or requests a closure. `limited` reports cycles or exhaustion of
 `maxDepth` (default 32) / `maxWork` (default 256); both limits must be positive
 integers. Requesting only `label` does not evaluate `secondary`.
 
-`GraphComposition` merges declarations without knowing any adapter's domain.
-Conflicting rules for the same kind throw explicitly, including a conflict with
-previously attached sources whose old roots may still be leased. Candidate order
-is significant. Declarations should remain stable for a source's lifetime.
-Clients should refresh metadata when a new root introduces sources/kinds.
+Use `mergeGraphPresentations(...rules)` to combine declarations when
+registering a composed graph. Conflicting rules for the same kind throw
+explicitly. Candidate order is significant. Declarations should remain
+stable for a source's lifetime.
 
 The CLI graph view discovers this companion interface on the selected service,
 loads only presentation paths for displayed rows, and renders labels/descriptions

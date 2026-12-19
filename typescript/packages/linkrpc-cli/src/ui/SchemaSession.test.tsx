@@ -6,23 +6,15 @@ import { observableValue } from "@vscode/observables";
 import type { SchemaState } from "./UiModel";
 import { SchemaSession } from "./SchemaSession";
 import { dispatchViewKey } from "../views/commands";
-import { defineInterface, type JsonValue } from "@hediet/linkrpc";
-import { GraphObjects, GraphRoot, graphRefSchema } from "@hediet/linkrpc-infra/graph";
-import { z } from "zod";
+import { graphSyncInterface } from "@hediet/linkrpc-infra/graph";
 import { Box } from "ink";
 import { ViewFrame } from "../views/ViewFrame";
 
 describe("Schema view", () => {
     it("bounds a real nested graph schema across container resizes and scroll positions", async () => {
-        const objects = GraphObjects({ ref: graphRefSchema, value: z.unknown() as z.ZodType<JsonValue> });
-        const root = GraphRoot({ params: z.object({ filter: z.object({
-            text: z.string().describe("漢字😀".repeat(30) + "\nA multiline schema description"),
-            scope: z.array(z.string()),
-        }) }), ref: graphRefSchema });
-        const contract = defineInterface({ id: "canonical.graph.schema" }, {
-            fetch: objects.members.batchObjGet, watch: root.members.watch,
-        }, { templates: { objects: objects.mapMembers({ batchObjGet: "fetch" }), sessions: root.mapMembers({ watch: "watch" }) } });
-        const schema = observableValue<SchemaState>("canonical", { kind: "loaded", method: undefined, schema: contract.toSchema() });
+        const schema = observableValue<SchemaState>("canonical", { kind: "loaded", method: undefined, schema: {
+            ...graphSyncInterface.toSchema(), description: "漢字😀".repeat(30) + "\nA multiline schema description",
+        } });
         const session = new SchemaSession(schema);
         expect(session.lines.get().length).toBeGreaterThan(400);
         const output = Object.assign(new PassThrough(), { columns: 100 });
