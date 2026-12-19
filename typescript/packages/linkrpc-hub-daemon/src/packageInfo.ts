@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PACKAGE_NAME = '@hediet/linkrpc-hub-daemon';
-const CLI_PACKAGE_NAME = '@hediet/linkrpc-cli';
+const BUNDLED_PACKAGES = new Set(['@hediet/linkrpc-cli', '@hediet/linkrpc-studio']);
 
 /** The root directory of this package (works from `src/` and bundled `dist/`). */
 export function packageRoot(): string {
@@ -12,7 +12,7 @@ export function packageRoot(): string {
         const manifest = path.join(dir, 'package.json');
         if (fs.existsSync(manifest)) {
             const name = JSON.parse(fs.readFileSync(manifest, 'utf8')).name;
-            if (name === PACKAGE_NAME || name === CLI_PACKAGE_NAME) return dir;
+            if (name === PACKAGE_NAME || BUNDLED_PACKAGES.has(name)) return dir;
         }
         const parent = path.dirname(dir);
         if (parent === dir) throw new Error(`cannot locate the ${PACKAGE_NAME} package root`);
@@ -28,5 +28,5 @@ export function packageVersion(): string {
 export function cliScript(): string {
     const root = packageRoot();
     const { name } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-    return path.join(root, 'dist', name === CLI_PACKAGE_NAME ? 'daemon.js' : 'cli.js');
+    return path.join(root, 'dist', BUNDLED_PACKAGES.has(name) ? 'daemon.js' : 'cli.js');
 }

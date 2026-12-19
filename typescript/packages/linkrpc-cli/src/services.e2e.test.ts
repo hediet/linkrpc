@@ -20,7 +20,7 @@ function screenText(value: string): string {
     return value.replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g, '').replace(/\r/g, '');
 }
 
-async function fixture(isolated = false) {
+async function fixture(relocatedPackage?: string) {
     const root = await mkdtemp(path.join(os.tmpdir(), 'lr-services-cli-'));
     cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
     const home = HubHome.at(path.join(root, 'daemon'));
@@ -38,12 +38,12 @@ async function fixture(isolated = false) {
     Object.assign(env, { LINKRPC_HUB_HOME: home.customDir, APPDATA: root, HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: root });
     const packageDir = fileURLToPath(new URL('..', import.meta.url));
     let cli = path.join(packageDir, 'dist', 'hub.js');
-    if (isolated) {
+    if (relocatedPackage) {
         const target = path.join(root, 'cli');
         const manifest = JSON.parse(await readFile(path.join(packageDir, 'package.json'), 'utf8'));
         expect(manifest.dependencies['@hediet/linkrpc-hub-daemon']).toBeUndefined();
         await cp(path.join(packageDir, 'dist'), path.join(target, 'dist'), { recursive: true });
-        await writeFile(path.join(target, 'package.json'), JSON.stringify({ ...manifest, devDependencies: undefined }));
+        await writeFile(path.join(target, 'package.json'), JSON.stringify({ ...manifest, name: relocatedPackage, devDependencies: undefined }));
         for (const name of Object.keys(manifest.dependencies)) {
             const destination = path.join(target, 'node_modules', name);
             await mkdir(path.dirname(destination), { recursive: true });
@@ -532,8 +532,8 @@ describe('hub services CLI', { timeout: 120_000 }, () => {
         }
     });
 
-    it('runs and restarts from a relocated CLI package with only runtime dependencies', async () => {
-        const f = await fixture(true);
+    it.each(['@hediet/linkrpc-cli', '@hediet/linkrpc-studio'])('runs and restarts the bundled daemon from a relocated %s package', async name => {
+        const f = await fixture(name);
         await f.ok(['services', 'run', '--new-context', '.', '--readiness', 'spawned', '--', process.execPath, '-e', 'console.log("bundled")']);
         const first = readEndpointDiscovery(f.home.managementFile)!;
         await f.ok(['services', 'restart']);
