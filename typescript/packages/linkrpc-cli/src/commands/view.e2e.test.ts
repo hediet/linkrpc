@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
+import { preProcessFile } from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
@@ -21,6 +23,15 @@ import { GraphSession } from "../infra/graph/session";
 import { openGraph, openHubGraph } from "../infra/graph/web";
 
 describe("reflected graph view wire integration", () => {
+    it("packages the remote graph viewer without local dependencies or extra chunks", () => {
+        function imports(file: string) {
+            const source = readFileSync(new URL(`../../dist/${file}`, import.meta.url), "utf8");
+            return preProcessFile(source, true, true).importedFiles.map(ref => ref.fileName);
+        }
+        expect(imports("graph-web.js")).toEqual([]);
+        expect(imports("graph-web.d.ts").filter(name => !name.startsWith("https://"))).toEqual([]);
+    });
+
     it("discovers only the unversioned graph and reads presentation separately from JSON", async () => {
         const pair = new TransportPair();
         const server = LinkRpcConnection.fromTransport(pair.b);

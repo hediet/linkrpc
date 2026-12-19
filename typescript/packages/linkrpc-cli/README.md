@@ -594,7 +594,9 @@ Hub identity. A dropped WebSocket keeps verified values marked stale and
 retries with backoff, reattaching the same watches and cache. **Disconnect**
 stops retries and clears the session. For a source checkout, build the CLI and
 its workspace dependencies first: the app bundles `dist/graph-web.js` with
-the same graph client used by the terminal.
+the same graph client used by the terminal. Keep `dist/graph-web.js` and
+`dist/graph-web.d.ts` alongside the app when copying it to a remote host.
+The packager does not need access to the CLI's `node_modules`.
 
 ### Logging view
 

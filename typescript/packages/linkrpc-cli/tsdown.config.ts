@@ -66,9 +66,12 @@ export default defineConfig([{
     // editor walk node_modules; share the app's pinned Zod types instead.
     deps: {
         alwaysBundle: [/.*/],
-        dts: { alwaysBundle: [/^@hediet\/linkrpc(?:$|-infra\/)/] },
+        dts: { alwaysBundle: [/^@hediet\/linkrpc(?:$|-infra\/)/, 'zod/mini'] },
         onlyImport: [/^https:/],
     },
     treeshake: { moduleSideEffects: [{ external: true, sideEffects: false }] },
-    outputOptions: { paths: { zod: 'https://esm.sh/zod@4.4.3?target=es2022' } },
+    outputOptions: {
+        codeSplitting: false,
+        paths: { zod: 'https://esm.sh/zod@4.4.3?target=es2022' },
+    },
 }]);
