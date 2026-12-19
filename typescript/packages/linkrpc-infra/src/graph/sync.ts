@@ -56,10 +56,12 @@ const patch = z.object({ slot, base: slot, patch: z.array(jsonDocumentEditSchema
 const unavailable = z.object({
     slot, error: z.enum(['missing', 'expired', 'forbidden', 'oversized', 'failed']), detail: z.string().optional(),
 });
+// Zod releases differ on whether they emit items: false for fixed tuples. Keep the interface hash stable.
+const suffix = z.tuple([slot, index, index, z.string().min(1).max(16384)]).meta({ items: false });
 // A bare slot confirms its exact cache offer. An append inherits the slot's field.
 const frame = z.object({
     seq: slot,
-    updates: z.array(z.union([slot, z.tuple([slot, index, index, z.string().min(1).max(16384)]), full, patch, unavailable])).min(1).max(256),
+    updates: z.array(z.union([slot, suffix, full, patch, unavailable])).min(1).max(256),
 });
 const syncParams = z.object({
     appendText: z.boolean().optional(), patchJson: z.boolean().optional(), maxBytes: slot.optional(), maxObjects: slot.optional(),

@@ -350,8 +350,9 @@ smaller. It retains at most 8 MiB of serialized base sizes per stream.
 Generic patches do not imply a reconnect log. Pass `{ patchJson: false }`
 to the client to compare against snapshot delivery with text appends.
 
-The optional append codec sends `{ field, n }`, where `n` counts UTF-16 code
-units. The producer's `epoch` is local to the projection. **Within an epoch,
+The optional append codec sends `{ field, n }` with a snapshot, where `n`
+counts UTF-16 code units. A suffix is exactly `[slot, previousLength, newLength, text]`;
+both lengths use the same units. The producer's `epoch` is local to the projection. **Within an epoch,
 only append to the specified top-level string.** Start a new epoch on any
 other change, including changed links or a rewrite. The client rejects gaps,
 duplicate active slots and bad patch bases before publishing any part of a frame.
