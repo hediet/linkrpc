@@ -141,6 +141,15 @@ hub services run --id worker --detach -- node worker.js
 hub services attach --id worker
 hub services stop --id worker
 
+# Stop automatically, even after detaching. Reset the remaining time without restarting:
+hub services run --id temporary --detach --ttl 1h -- node worker.js
+hub services configure --id temporary --ttl 30min
+
+# Publish this Hub via the configured "cloud" connection for one hour:
+linkrpc hub services run --id share-cloud --detach --ttl 1h -- linkrpc hub share --connection cloud
+hub services logs --id share-cloud --follow
+hub services stop --id share-cloud
+
 # Run in a pseudoterminal (TTY); detach with Ctrl+B, then d:
 hub services run -x -t --id shell -- pwsh
 
@@ -158,6 +167,14 @@ hub services remove --id worker
 hub services connect --id peer --target-endpoint ws://localhost:7000 --restart on-failure
 ```
 
+`hub share` runs as an ephemeral RPC process with a deadline. It requires a
+configured socket or WebSocket to another Hub and local signature and capability
+checks. The worker requests permission to register this Hub's namespace on a
+second connection. `--detach` waits for local readiness, not approval: the
+worker prints `pending` until registration succeeds, then `active`. Callers
+still need their own capabilities. Stopping the worker or reaching its deadline
+withdraws the registration without closing the original connection.
+
 `--id` defaults to `main`. Namespace defaults to the selected context's canonical
 folder path (case-normalized on Windows), its named context identity (`id:<name>`),
 or `:root` where no folder context applies. The `:empty` context has no namespace.
@@ -174,6 +191,12 @@ failure. Persistent restarting endpoints resume when the daemon next starts,
 unless explicitly stopped. This does not arrange for the daemon itself to start
 after OS restart. Persistent `never` definitions remain stopped after daemon
 restart.
+
+`run`, `connect` and `configure` accept `--ttl <duration>`. The CLI sends a
+single absolute deadline (`expiresAtMs`, Unix milliseconds). At that time the
+daemon stops the process or disconnects the endpoint and removes its definition,
+even with `--persistent` or `--restart always`. Restarts and reconnects never
+reset this deadline. `configure --ttl` replaces it relative to now.
 
 Endpoint selection keeps the usual explicit flag / environment / context
 precedence, including `HUBRPC_*` aliases. An explicit `--context` suppresses the

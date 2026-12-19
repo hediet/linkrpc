@@ -57,7 +57,8 @@ export class ConnectionSupervisor {
         return {
             name: this.name, description: this._service.description, serviceId: this._service.serviceId,
             enabled: this._service.enabled, state: this._state, since: this._since,
-            connections: this._state === 'running' ? 1 : 0, restarts: this._restarts, error: this._error,
+            endpointKind: this._endpoint.kind, connections: this._state === 'running' ? 1 : 0,
+            restarts: this._restarts, error: this._error,
         };
     }
     logs(limit?: number): LogLine[] {
@@ -105,6 +106,7 @@ export class ConnectionSupervisor {
             // Claims are performed before handing the transport to the remote endpoint.
             const registration = LinkRpcConnection.fromTransport(local.transport);
             await registration.get(hubGrantedServiceIdInterface).register({ serviceId: this._service.serviceId });
+            if (generation !== this._generation) return;
             local.transport.setListener(message => target.transport.send(message));
             target.transport.setListener(message => local.transport.send(message));
             this._setState('running');

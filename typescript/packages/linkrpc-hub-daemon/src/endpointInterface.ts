@@ -31,6 +31,8 @@ export const endpointDefinition = endpointAddress.extend({
     ]),
     persistent: z.boolean().default(false),
     restart: z.enum(['never', 'on-failure', 'always']).default('never'),
+    expiresAtMs: z.number().int().positive().optional()
+        .describe('Absolute Unix time in milliseconds at which to stop and remove the endpoint, even if persistent.'),
     serviceId: z.string().min(1).optional()
         .describe('Explicit hub service ID to publish under; defaults to `<servicePrefix>/<sha256(namespace)>/<id>`.'),
     identitySlot: z.string().min(1).optional()
@@ -43,6 +45,7 @@ export const endpointStatus = endpointAddress.extend({
     serviceId: z.string(),
     persistent: z.boolean(),
     restart: endpointDefinition.shape.restart,
+    expiresAtMs: endpointDefinition.shape.expiresAtMs,
     desired: z.boolean(),
     /** Owned by a `run` call that stops and removes it when the call ends. */
     owned: z.boolean(),
@@ -56,6 +59,9 @@ export type EndpointStatus = z.infer<typeof endpointStatus>;
 
 const replace = z.boolean().optional()
     .describe('Stop and remove an existing endpoint with the same address first, including persistent and owned ones.');
+const currentEndpoint = endpointAddress.extend({
+    expectedInstanceId: z.string().optional().describe('Reject the operation if another endpoint has replaced this one.'),
+});
 export const runParams = z.object({
     definition: endpointDefinition.extend({ source: processSource }),
     /** The call owns the endpoint: ending it (cancellation, disconnect, or completion) stops and removes it. */
@@ -93,10 +99,11 @@ export const managedEndpointsInterface = defineInterface({
     }).withStream({ client: consoleClientMessageSchema, server: runEvent }),
     watch: requestType(endpointAddress, z.object({})).withStream({ server: watchEvent }),
     start: requestType(endpointAddress, endpointStatus),
-    stop: requestType(endpointAddress, z.object({})),
+    stop: requestType(currentEndpoint, z.object({})),
     remove: requestType(endpointAddress, z.object({})),
-    configure: requestType(endpointAddress.extend({
+    configure: requestType(currentEndpoint.extend({
         persistent: z.boolean().optional(),
         restart: z.enum(['never', 'on-failure', 'always']).optional(),
+        expiresAtMs: endpointDefinition.shape.expiresAtMs,
     }), endpointStatus),
 });

@@ -5,6 +5,7 @@
 import type { InterfaceClient } from '@hediet/linkrpc';
 import { connectToHub, LINKRPC_ENDPOINT_VAR, type ConnectToHubOptions, type HubClientHandle } from '@hediet/linkrpc/node';
 import { readEndpointDiscovery } from './discovery';
+import { managedEndpointsInterface } from './endpointInterface';
 import { hubDaemonManagementInterface } from './managementInterface';
 import { HubHome } from './paths';
 
@@ -39,6 +40,7 @@ export async function connectToLocalHub(options: ConnectToLocalHubOptions = {}):
 
 export interface HubManagementConnection {
     readonly management: InterfaceClient<typeof hubDaemonManagementInterface>;
+    readonly endpoints: InterfaceClient<typeof managedEndpointsInterface>;
     onClose(listener: () => void): { dispose(): void; };
     close(): void;
 }
@@ -52,6 +54,7 @@ export async function connectToHubManagement(home: HubHome = HubHome.resolve()):
     const handle = await connectToHub({ endpoint: discovery.endpoint, token: discovery.token ?? '' });
     return {
         management: handle.connection.get(hubDaemonManagementInterface),
+        endpoints: handle.connection.get(managedEndpointsInterface),
         onClose: listener => handle.onClose(listener),
         close: () => handle.close(),
     };

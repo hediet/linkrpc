@@ -35,6 +35,8 @@ interface Entry {
     readonly supervisor: ServiceSupervisor | ConnectionSupervisor;
     readonly console: ConsoleHost | undefined;
     readonly listeners: Set<() => void>;
+    expiryTimer?: ReturnType<typeof setTimeout>;
+    restarting?: boolean;
     removed: boolean;
 }
 
@@ -59,7 +61,8 @@ export class ManagedEndpoints {
     constructor(private readonly _options: ManagedEndpointsOptions) {}
 
     snapshot(): { definition: EndpointDefinition; desired: boolean }[] {
-        return [...this._entries.values()].filter(entry => !entry.owned)
+        return [...this._entries.values()]
+            .filter(entry => !entry.owned && (entry.definition.persistent || entry.definition.expiresAtMs === undefined))
             .map(entry => ({ definition: entry.definition, desired: entry.desired }));
     }
 
@@ -83,12 +86,18 @@ export class ManagedEndpoints {
             this._options.host.log('managed', `failed to read ${this._options.file}: ${error instanceof Error ? error.message : String(error)}`);
             return;
         }
-        for (const { definition, desired } of parsed) {
+        const live = parsed.filter(({ definition }) => !expired(definition));
+        if (live.length !== parsed.length) {
+            try { writePrivateJson(this._options.file, live); }
+            catch (error) { this._options.host.log('managed', `failed to prune expired endpoints: ${error}`); }
+        }
+        for (const { definition, desired } of live) {
             await this._restoreEntrySafe(definition, desired && definition.restart !== 'never');
         }
     }
 
     private async _restoreEntrySafe(definition: EndpointDefinition, desired: boolean): Promise<void> {
+        if (expired(definition)) return;
         try {
             await this._restoreEntry(definition, desired);
         } catch (error) {
@@ -123,6 +132,7 @@ export class ManagedEndpoints {
             },
             start: address => this._serialize(async () => {
                 const entry = this._get(address);
+                requireLive(entry.definition);
                 this._setDesired(entry, true);
                 await entry.supervisor.update({ ...entry.supervisor.service, enabled: true });
                 await entry.supervisor.sync();
@@ -145,15 +155,19 @@ export class ManagedEndpoints {
             }),
             configure: params => this._serialize(async () => {
                 const entry = this._get(params);
+                requireLive(entry.definition);
                 if (entry.owned && params.persistent) throw new Error('A foreground (owned) endpoint cannot be persistent');
                 const definition = {
                     ...entry.definition,
                     ...(params.persistent === undefined ? {} : { persistent: params.persistent }),
                     ...(params.restart === undefined ? {} : { restart: params.restart }),
+                    ...(params.expiresAtMs === undefined ? {} : { expiresAtMs: params.expiresAtMs }),
                 };
+                requireLive(definition);
                 const previous = entry.definition;
                 entry.definition = definition;
                 try { this._save(); } catch (error) { entry.definition = previous; throw error; }
+                this._scheduleExpiry(entry);
                 await entry.supervisor.update({ ...entry.supervisor.service, restart: definition.restart });
                 this._changed(entry);
                 return this._status(entry);
@@ -173,14 +187,14 @@ export class ManagedEndpoints {
             idCounts.set(entry.definition.id, (idCounts.get(entry.definition.id) ?? 0) + 1);
         }
         return [...this._entries.values()].map(entry => {
-            const { namespace, id, persistent } = entry.definition;
+            const { namespace, id, persistent, expiresAtMs } = entry.definition;
             const displayName = (idCounts.get(id) ?? 0) > 1 ? `${namespace}/${id}` : id;
             const runtime = entry.supervisor.status();
             return {
                 ...runtime,
                 name: displayName,
                 source: 'managed' as const,
-                managed: { namespace, id, persistent },
+                managed: { namespace, id, instanceId: entry.instanceId, persistent, expiresAtMs },
             };
         });
     }
@@ -194,6 +208,7 @@ export class ManagedEndpoints {
             const entry = this._findByServiceName(name);
             if (!entry) throw new Error(`unknown service '${name}'`);
             if (enabled) {
+                requireLive(entry.definition);
                 this._setDesired(entry, true);
                 await entry.supervisor.update({ ...entry.supervisor.service, enabled: true });
             } else {
@@ -208,8 +223,14 @@ export class ManagedEndpoints {
         await this._serialize(async () => {
             const entry = this._findByServiceName(name);
             if (!entry) throw new Error(`unknown service '${name}'`);
-            await entry.supervisor.restart();
-            this._changed(entry);
+            requireLive(entry.definition);
+            entry.restarting = true;
+            try {
+                await entry.supervisor.restart();
+            } finally {
+                entry.restarting = false;
+                this._changed(entry);
+            }
         });
     }
 
@@ -233,11 +254,12 @@ export class ManagedEndpoints {
     async dispose(options: { readonly preserveServices?: boolean } = {}): Promise<void> {
         this._closing = true;
         await this._ops;
-        await Promise.all([...this._entries.values()].map(entry =>
-            options.preserveServices && entry.supervisor instanceof ServiceSupervisor
+        await Promise.all([...this._entries.values()].map(entry => {
+            clearTimeout(entry.expiryTimer);
+            return options.preserveServices && entry.definition.expiresAtMs === undefined && entry.supervisor instanceof ServiceSupervisor
                 ? entry.supervisor.detach()
-                : entry.supervisor.dispose(),
-        ));
+                : entry.supervisor.dispose();
+        }));
         for (const entry of this._entries.values()) entry.console?.close();
     }
 
@@ -272,6 +294,7 @@ export class ManagedEndpoints {
         definition: EndpointDefinition,
         options: { readonly owned: boolean; readonly replace: boolean; readonly size?: ConsoleSize },
     ): Promise<Entry> {
+        requireLive(definition);
         const entryKey = key(definition);
         const targetServiceId = this._serviceIdFor(definition);
         for (const [otherKey, other] of this._entries) {
@@ -288,6 +311,7 @@ export class ManagedEndpoints {
             existing.console?.notice('Replaced by a new launch of the same endpoint.');
             await existing.supervisor.dispose();
             this._removeEntry(existing);
+            requireLive(definition);
         }
         const entry = this._add(definition, true, options);
         try {
@@ -390,20 +414,41 @@ export class ManagedEndpoints {
         }
         entry = { definition, desired, owned: options.owned, supervisor, console, instanceId: randomUUID(), listeners: new Set(), removed: false };
         this._entries.set(key(definition), entry);
+        this._scheduleExpiry(entry);
         this._options.onDidChange?.();
         return entry;
+    }
+
+    private _scheduleExpiry(entry: Entry): void {
+        clearTimeout(entry.expiryTimer);
+        const { expiresAtMs } = entry.definition;
+        if (expiresAtMs === undefined) return;
+        entry.expiryTimer = setTimeout(() => {
+            if (entry.removed || this._closing) return;
+            if (!expired(entry.definition)) return this._scheduleExpiry(entry);
+            // Don't queue termination behind an unrelated, possibly slow, endpoint launch.
+            void this._expire(entry).catch(error => this._options.host.log('management', `Failed to expire "${entry.definition.id}": ${error}`));
+        }, Math.min(expiresAtMs - Date.now(), 0x7fffffff));
+    }
+
+    private async _expire(entry: Entry): Promise<void> {
+        entry.console?.notice('Endpoint lifetime expired.');
+        await entry.supervisor.dispose();
+        this._removeEntry(entry);
+        if (entry.definition.persistent) this._save();
     }
 
     private _changed(entry: Entry): void {
         for (const listener of entry.listeners) listener();
         this._options.onDidChange?.();
-        if (!finishedStates.has(entry.supervisor.status().state)) return;
+        if (entry.restarting || !finishedStates.has(entry.supervisor.status().state)) return;
         entry.console?.finish();
         if (!this._closing && !entry.removed && !entry.definition.persistent) this._removeEntry(entry);
     }
 
     private _removeEntry(entry: Entry): void {
         if (entry.removed) return;
+        clearTimeout(entry.expiryTimer);
         if (this._entries.get(key(entry.definition)) === entry) this._entries.delete(key(entry.definition));
         entry.removed = true;
         entry.console?.close();
@@ -411,9 +456,12 @@ export class ManagedEndpoints {
         this._options.onDidChange?.();
     }
 
-    private _get(address: EndpointAddress): Entry {
+    private _get(address: EndpointAddress & { expectedInstanceId?: string }): Entry {
         const entry = this._entries.get(key(address));
         if (!entry) throw new Error(`Endpoint "${address.id}" not found in ${address.namespace}`);
+        if (address.expectedInstanceId !== undefined && entry.instanceId !== address.expectedInstanceId) {
+            throw new Error(`Endpoint "${address.id}" has been replaced`);
+        }
         return entry;
     }
 
@@ -422,6 +470,7 @@ export class ManagedEndpoints {
         return {
             namespace: entry.definition.namespace, id: entry.definition.id, instanceId: entry.instanceId,
             serviceId: entry.supervisor.service.serviceId, persistent: entry.definition.persistent,
+            expiresAtMs: entry.definition.expiresAtMs,
             restart: entry.definition.restart, desired: entry.desired, owned: entry.owned, sourceKind: source.kind,
             rpc: source.kind === 'connection' || source.rpc,
             ...(entry.console ? { console: { mode: entry.console.mode } } : {}),
@@ -449,3 +498,11 @@ export class ManagedEndpoints {
 }
 
 function key(address: EndpointAddress): string { return JSON.stringify([address.namespace, address.id]); }
+
+function expired({ expiresAtMs }: EndpointDefinition): boolean {
+    return expiresAtMs !== undefined && expiresAtMs <= Date.now();
+}
+
+function requireLive(definition: EndpointDefinition): void {
+    if (expired(definition)) throw new Error(`Endpoint "${definition.id}" has expired`);
+}

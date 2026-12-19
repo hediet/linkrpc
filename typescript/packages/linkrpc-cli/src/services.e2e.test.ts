@@ -3,7 +3,10 @@ import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from '
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createMemoryPrincipal } from '@hediet/linkrpc';
 import { connectToHub } from '@hediet/linkrpc/node';
+import { HubConfigSchema, runHub } from '@hediet/linkrpc-hub';
+import { createApprovalClient } from '@hediet/linkrpc-infra/approval';
 import { decodeConsoleData, type ConsoleServerMessage } from '@hediet/linkrpc-infra/console';
 import { HubHome, readEndpointDiscovery, connectToHubManagement, managedEndpointsInterface } from '@hediet/linkrpc-hub-daemon/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -17,7 +20,7 @@ function screenText(value: string): string {
     return value.replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g, '').replace(/\r/g, '');
 }
 
-async function fixture(isolated = false) {
+async function fixture(relocatedPackage?: string) {
     const root = await mkdtemp(path.join(os.tmpdir(), 'lr-services-cli-'));
     cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
     const home = HubHome.at(path.join(root, 'daemon'));
@@ -35,12 +38,12 @@ async function fixture(isolated = false) {
     Object.assign(env, { LINKRPC_HUB_HOME: home.customDir, APPDATA: root, HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: root });
     const packageDir = fileURLToPath(new URL('..', import.meta.url));
     let cli = path.join(packageDir, 'dist', 'hub.js');
-    if (isolated) {
+    if (relocatedPackage) {
         const target = path.join(root, 'cli');
         const manifest = JSON.parse(await readFile(path.join(packageDir, 'package.json'), 'utf8'));
         expect(manifest.dependencies['@hediet/linkrpc-hub-daemon']).toBeUndefined();
         await cp(path.join(packageDir, 'dist'), path.join(target, 'dist'), { recursive: true });
-        await writeFile(path.join(target, 'package.json'), JSON.stringify({ ...manifest, devDependencies: undefined }));
+        await writeFile(path.join(target, 'package.json'), JSON.stringify({ ...manifest, name: relocatedPackage, devDependencies: undefined }));
         for (const name of Object.keys(manifest.dependencies)) {
             const destination = path.join(target, 'node_modules', name);
             await mkdir(path.dirname(destination), { recursive: true });
@@ -80,6 +83,61 @@ async function fixture(isolated = false) {
 }
 
 describe('hub services CLI', { timeout: 120_000 }, () => {
+    it('limits a detached service and changes its remaining lifetime without restarting', async () => {
+        const f = await fixture();
+        const before = Date.now();
+        const initial = JSON.parse(await f.ok(['services', 'run', '-x', '--detach', '--ttl', '1h', '--',
+            process.execPath, '-e', 'setInterval(() => {}, 1000)']));
+        expect(initial.expiresAtMs).toBeGreaterThanOrEqual(before + 3_600_000);
+        expect(initial.expiresAtMs).toBeLessThanOrEqual(Date.now() + 3_600_000);
+        const configured = JSON.parse(await f.ok(['services', 'configure', '--ttl', '250ms']));
+        expect(configured.runtime.pid).toBe(initial.runtime.pid);
+        await vi.waitFor(() => expect(() => process.kill(initial.runtime.pid, 0)).toThrow(), { timeout: 10_000 });
+        expect(JSON.parse(await f.ok(['services', 'list']))).toEqual([]);
+    });
+
+    it('requires a deadline for hub share and expires the detached CLI worker during reconnect', async () => {
+        const f = await fixture();
+        const root = await createMemoryPrincipal();
+        const checks = { forwardChecking: true, rootPrincipalIds: [root.id], consentApprover: false };
+        const peer = await runHub({
+            identityStoreDir: path.join(f.root, 'peer'),
+            config: HubConfigSchema.parse({
+                ...checks, hubServiceId: 'peer',
+                listeners: [{ type: 'websocket', port: 0, handlers: [{ token: 'anonymous' }] }],
+            }),
+        });
+        const id = ['--id', 'share-cloud'];
+        const command = ['--', process.execPath, f.cli, 'share', '--connection', 'cloud'];
+        let pid: number;
+        try {
+            await mkdir(f.home.configDir, { recursive: true });
+            await writeFile(f.home.configFile, JSON.stringify({
+                ...checks, hubServiceId: 'local', services: { cloud: { serviceId: 'peer', endpoint: peer.listeners[0]!.address } },
+            }));
+            await f.ok(['services', 'restart']);
+            const unbounded = await f.run(['services', 'run', ...id, ...command]);
+            expect(unbounded.code).not.toBe(0);
+            expect(unbounded.stderr).toContain('services run --ttl');
+            const local = await connectToHub({ endpoint: readEndpointDiscovery(f.home.discoveryFile)!.endpoint, principal: root });
+            cleanup.push(async () => local.close());
+            const approver = await createApprovalClient({ connection: local.connection, principal: root });
+            cleanup.push(async () => approver.dispose());
+            const status = JSON.parse(await f.ok(['services', 'run', ...id, '--detach', '--ttl', '1h', ...command]));
+            pid = status.runtime.pid;
+            expect(pid).toBeGreaterThan(0);
+            expect(peer.hub.claimedPrefixes()).not.toContain('local');
+            await vi.waitFor(async () => expect(await approver.requests()).toHaveLength(1), { timeout: 10_000 });
+            await approver.approve((await approver.requests())[0]!.id);
+            await vi.waitFor(() => expect(peer.hub.claimedPrefixes()).toContain('local'), { timeout: 10_000 });
+        } finally {
+            peer.dispose();
+        }
+        await f.ok(['services', 'configure', ...id, '--ttl', '250ms']);
+        await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 10_000 });
+        expect(JSON.parse(await f.ok(['services', 'list']))).toEqual([]);
+    });
+
     it('uses the always-existing root context when no folder context applies', async () => {
         const f = await fixture();
         const status = JSON.parse(await f.ok(['services', 'run', '-x', '--detach', '--id', 'scratch', '--', process.execPath, '-e', 'setInterval(() => {}, 1000)']));
@@ -474,8 +532,8 @@ describe('hub services CLI', { timeout: 120_000 }, () => {
         }
     });
 
-    it('runs and restarts from a relocated CLI package with only runtime dependencies', async () => {
-        const f = await fixture(true);
+    it.each(['@hediet/linkrpc-cli', '@hediet/linkrpc-studio'])('runs and restarts the bundled daemon from a relocated %s package', async name => {
+        const f = await fixture(name);
         await f.ok(['services', 'run', '--new-context', '.', '--readiness', 'spawned', '--', process.execPath, '-e', 'console.log("bundled")']);
         const first = readEndpointDiscovery(f.home.managementFile)!;
         await f.ok(['services', 'restart']);

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { connectToHub } from '@hediet/linkrpc/node';
 import { readEndpointDiscovery } from './discovery';
 import { HubDaemon } from './daemon';
-import { managedEndpointsInterface } from './endpointInterface';
+import { managedEndpointsInterface, processSource } from './endpointInterface';
 import { HubHome } from './paths';
 import { findProcHostBinary } from './procHost';
 
@@ -43,31 +43,39 @@ describe.skipIf(!procHostBin)('Rust linkrpc-proc-host handover', () => {
         const d1 = readEndpointDiscovery(home.managementFile)!;
         const mgmt1 = await connectToHub({ endpoint: d1.endpoint, token: d1.token ?? '' });
         const ep1 = mgmt1.connection.get(managedEndpointsInterface);
+        const source = processSource.parse({
+            kind: 'process', rpc: false,
+            command: [process.execPath, '-e', 'console.log("alive-before-restart"); setInterval(() => {}, 1000);'],
+        });
         await ep1.create({
             namespace: 'test',
             id: 'long-lived',
             persistent: true,
             restart: 'always',
-            source: {
-                kind: 'process',
-                rpc: false,
-                command: [process.execPath, '-e', 'console.log("alive-before-restart"); setInterval(() => {}, 1000);'],
-            },
+            source,
+        });
+        await ep1.create({
+            namespace: 'test', id: 'timed', persistent: false, restart: 'never', expiresAtMs: Date.now() + 60_000, source,
         });
 
         let originalPid = 0;
+        let timedPid = 0;
         await vi.waitFor(async () => {
             const list = await ep1.list({ namespace: 'test' });
             const item = list.find(e => e.id === 'long-lived');
             expect(item?.runtime.state).toBe('running');
             expect(item?.runtime.pid).toBeGreaterThan(0);
             originalPid = item!.runtime.pid!;
+            const timed = list.find(e => e.id === 'timed');
+            expect(timed?.runtime.pid).toBeGreaterThan(0);
+            timedPid = timed!.runtime.pid!;
         }, { timeout: 10_000 });
         mgmt1.close();
 
         // Shut down daemon 1 in handover mode: service must stay alive.
         await daemon1.shutdown({ preserveServices: true });
         expect(isAlive(originalPid)).toBe(true);
+        expect(isAlive(timedPid)).toBe(false);
 
         // Start daemon 2 on the same home: must adopt the exact same PID without restarting it.
         daemon2 = await HubDaemon.start({ home, procHost: procHostBin });

@@ -38,13 +38,17 @@ export const ServiceStatusSchema = z.object({
         at: z.number(),
     }).optional(),
     error: z.string().optional(),
+    /** Transport of a connected endpoint. Its address can contain credentials. */
+    endpointKind: z.enum(['socket', 'ws', 'cmd-stdio']).optional(),
     /** Whether this service comes from the daemon config file or `linkrpc.managedEndpoints`. */
     source: z.enum(['config', 'managed']).optional(),
     /** Present when `source` is `'managed'`. */
     managed: z.object({
         namespace: z.string(),
         id: z.string(),
+        instanceId: z.string().optional(),
         persistent: z.boolean(),
+        expiresAtMs: z.number().optional(),
     }).optional(),
 });
 export type ServiceStatus = z.infer<typeof ServiceStatusSchema>;
@@ -66,6 +70,8 @@ export const DaemonStatusSchema = z.object({
     }),
     hub: z.object({
         startedAt: z.number(),
+        serviceId: z.string().optional(),
+        requiresSignedCapabilities: z.boolean().optional(),
         listeners: z.array(z.object({ type: z.string(), address: z.string() })),
         error: z.string().optional(),
     }),
